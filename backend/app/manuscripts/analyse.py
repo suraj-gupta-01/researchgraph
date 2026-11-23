@@ -1,0 +1,283 @@
+"""
+Manuscript analysis (plan sections 3.3 to 3.5). Pure TF-IDF and SQL: every
+number in the report can be explained from the stored parameters.
+
+  keywords   candidate 1-3-word phrases scored tf(manuscript) x idf(corpus),
+             each labelled by exact corpus document frequency
+  similar    cosine similarity against every corpus paper
+  topics     TOPIC rows named by a keyword, plus topics of the nearest papers,
+             each with its latest RESEARCH_TREND label
+  novelty    crowdedness percentile against the corpus's own papers, and the
+             keywords the corpus barely covers
+"""
+from __future__ import annotations
+
+import math
+import re
+from datetime import datetime, timezone
+
+import numpy as np
+from sklearn.feature_extraction.text import CountVectorizer
+from sqlalchemy import text as sql
+
+from app.manuscripts.corpus_model import CROWD_K, CorpusModel, analyzer_kwargs, mean_top_k
+
+ALGORITHM = "manuscript-tfidf-v1"
+
+TOP_KEYWORDS = 25
+TOP_SIMILAR = 20
+TOP_TOPICS = 15
+SHARED_TERMS = 5
+MIN_TF_LONG_DOC = 2         # in a text of >= LONG_DOC_WORDS words a phrase must recur
+LONG_DOC_WORDS = 150
+RARE_SHARE = 0.01           # df at or below 1% of the corpus (min 1) is "rare"
+NEIGHBOUR_MIN_SIM = 0.05
+REDUNDANT_TF_RATIO = 1.5    # see _select_keywords
+BANDS = ((33.0, "sparse"), (66.0, "moderate"), (101.0, "crowded"))
+
+COVERED, RARE, ABSENT = "covered", "rare", "absent"
+
+
+def parameters() -> dict:
+    return {
+        "ngram_range": "1-3", "stop_words": "english", "tf": "sublinear (1 + ln tf)",
+        "idf": "smoothed ln((1 + N) / (1 + df)) + 1", "top_keywords": TOP_KEYWORDS,
+        "min_tf_long_text": MIN_TF_LONG_DOC, "rare_share": RARE_SHARE, "top_similar": TOP_SIMILAR,
+        "neighbour_min_similarity": NEIGHBOUR_MIN_SIM, "crowdedness_k": CROWD_K,
+        "bands": "sparse < 33rd percentile <= moderate < 66th <= crowded",
+    }
+
+
+# ---- keywords ---------------------------------------------------------------
+
+def _contains(longer: str, shorter: str) -> bool:
+    return longer != shorter and re.search(rf"(?<![\w-]){re.escape(shorter)}(?![\w-])", longer) is not None
+
+
+def _select_keywords(ranked: list[tuple[str, float, int]], limit: int) -> list[tuple[str, float, int]]:
+    """Drop a phrase when an already-kept phrase contains it (or it contains
+    one) and both occur about equally often: one is then just a fragment of
+    the other ("privacy" inside "differential privacy" when every mention is
+    the longer phrase). The longer phrase is the one kept, at the higher of
+    the two scores. When frequencies differ a lot, both carry meaning and
+    both stay."""
+    def similar_freq(a: int, b: int) -> bool:
+        lo, hi = sorted((a, b))
+        return hi <= lo * REDUNDANT_TF_RATIO
+
+    kept: list[tuple[str, float, int]] = []
+    for term, score, tf in ranked:
+        if any(_contains(k, term) and similar_freq(tf, k_tf) for k, _, k_tf in kept):
+            continue                                 # a fragment of a kept phrase
+        fragments = [i for i, (k, _, k_tf) in enumerate(kept) if _contains(term, k) and similar_freq(tf, k_tf)]
+        if fragments:                                # upgrade the fragments to this phrase
+            best = max([score] + [kept[i][1] for i in fragments])
+            kept[fragments[0]] = (term, best, tf)
+            for i in reversed(fragments[1:]):
+                del kept[i]
+        else:
+            kept.append((term, score, tf))
+        if len(kept) == limit:
+            break
+    return kept
+
+
+_SENTENCE = re.compile(r"(?<=[.!?;:])\s+|\n+")
+
+
+def _topic_paper_counts(conn, terms: list[str]) -> dict[str, tuple[int, int]]:
+    """term -> (Topic_ID, paper count) for terms that name an existing TOPIC.
+    Topics also come from source keywords, which are not in the abstract
+    text, so this is part of a term's corpus coverage."""
+    if not terms:
+        return {}
+    rows = conn.execute(
+        sql(
+            "SELECT LOWER(t.Topic_Name) AS name, t.Topic_ID, COUNT(pt.Paper_ID) AS n FROM TOPIC t "
+            "LEFT JOIN PAPER_TOPIC pt ON pt.Topic_ID = t.Topic_ID "
+            "WHERE LOWER(t.Topic_Name) = ANY(:n) GROUP BY t.Topic_ID, t.Topic_Name"
+        ),
+        {"n": terms},
+    ).mappings().all()
+    return {r["name"]: (int(r["topic_id"]), int(r["n"])) for r in rows}
+
+
+def keywords(conn, body: str, model: CorpusModel | None) -> list[dict]:
+    # Counted per sentence, so a phrase never spans a sentence or line break.
+    sentences = [s for s in _SENTENCE.split(body) if s.strip()]
+    counter = CountVectorizer(**analyzer_kwargs())
+    try:
+        counts = counter.fit_transform(sentences)
+    except ValueError:
+        return []
+    terms = counter.get_feature_names_out()
+    tfs = np.asarray(counts.sum(axis=0)).ravel()
+    min_tf = MIN_TF_LONG_DOC if len(body.split()) >= LONG_DOC_WORDS else 1
+    cands = [(str(t), int(c)) for t, c in zip(terms, tfs) if c >= min_tf]
+
+    n = model.size if model else 0
+    text_df = model.document_frequency([t for t, _ in cands]) if model else {t: 0 for t, _ in cands}
+    topics = _topic_paper_counts(conn, [t for t, _ in cands])
+    df = {t: max(text_df[t], topics.get(t, (0, 0))[1]) for t, _ in cands}
+    ranked = []
+    for term, tf in cands:
+        if df[term] == 0 and tf < MIN_TF_LONG_DOC:
+            continue                     # "not in corpus" is only claimed for recurring phrases
+        idf = math.log((1 + n) / (1 + min(df[term], n))) + 1
+        ranked.append((term, (1 + math.log(tf)) * idf, tf))
+    ranked.sort(key=lambda r: (-r[1], -len(r[0].split()), r[0]))
+    selected = _select_keywords(ranked, TOP_KEYWORDS)
+
+    rare_max = max(1, int(n * RARE_SHARE))
+    top = selected[0][1] if selected else 1.0
+    out = []
+    for term, score, tf in selected:
+        d = df[term]
+        coverage = ABSENT if d == 0 else RARE if d <= rare_max else COVERED
+        out.append({"term": term, "score": round(score / top, 4), "count": tf, "corpus_papers": d,
+                    "coverage": coverage, "topic_id": topics[term][0] if term in topics else None})
+    return out
+
+
+# ---- similar papers ---------------------------------------------------------
+
+def similar_papers(conn, body: str, model: CorpusModel) -> tuple[list[dict], np.ndarray]:
+    vec = model.vectorizer.transform([body])
+    sims = np.asarray((model.matrix @ vec.T).toarray()).ravel()
+    order = [i for i in np.argsort(-sims, kind="stable")[:TOP_SIMILAR] if sims[i] > 0]
+    if not order:
+        return [], sims
+    vocab = model.vectorizer.get_feature_names_out()
+    vec_row = vec.tocsr()
+    shared: dict[int, list[str]] = {}
+    for i in order:
+        prod = model.matrix[i].multiply(vec_row).tocsr()
+        picked: list[str] = []
+        for j, _ in sorted(zip(prod.indices, prod.data), key=lambda p: -p[1]):
+            term = str(vocab[j])
+            if not any(_contains(p, term) or _contains(term, p) for p in picked):
+                picked.append(term)
+            if len(picked) == SHARED_TERMS:
+                break
+        shared[model.paper_ids[i]] = picked
+
+    ids = [model.paper_ids[i] for i in order]
+    rows = conn.execute(
+        sql(
+            "SELECT p.Paper_ID, p.Title, p.Publication_Year, p.Citation_Count, v.Venue_ID, v.Venue_Name "
+            "FROM PAPER p LEFT JOIN VENUE v ON v.Venue_ID = p.Venue_ID WHERE p.Paper_ID = ANY(:ids)"
+        ),
+        {"ids": ids},
+    ).mappings().all()
+    by_id = {r["paper_id"]: r for r in rows}
+    out = []
+    for i in order:
+        pid = model.paper_ids[i]
+        r = by_id.get(pid)
+        if r is None:                    # deleted since the model was built
+            continue
+        out.append({
+            "paper_id": pid, "title": r["title"], "publication_year": r["publication_year"],
+            "citation_count": r["citation_count"], "venue_id": r["venue_id"], "venue_name": r["venue_name"],
+            "similarity": round(float(sims[i]), 4), "shared_terms": shared[pid],
+        })
+    return out, sims
+
+
+# ---- topics & trends --------------------------------------------------------
+
+def topic_placement(conn, kws: list[dict], similar: list[dict]) -> list[dict]:
+    direct: dict[int, float] = {}
+    for k in kws:
+        if k["topic_id"] is not None:
+            direct[k["topic_id"]] = max(direct.get(k["topic_id"], 0.0), k["score"])
+
+    neighbour: dict[int, float] = {}
+    near = [s for s in similar if s["similarity"] >= NEIGHBOUR_MIN_SIM]
+    if near:
+        weight = {s["paper_id"]: s["similarity"] for s in near}
+        total = sum(weight.values())
+        for row in conn.execute(
+            sql("SELECT Paper_ID, Topic_ID, Relevance_Score FROM PAPER_TOPIC WHERE Paper_ID = ANY(:ids)"),
+            {"ids": list(weight)},
+        ).mappings():
+            neighbour[row["topic_id"]] = neighbour.get(row["topic_id"], 0.0) + \
+                weight[row["paper_id"]] * float(row["relevance_score"] or 0) / total
+
+    ids = set(direct) | set(neighbour)
+    if not ids:
+        return []
+    strength = {t: max(direct.get(t, 0.0), neighbour.get(t, 0.0)) for t in ids}
+    chosen = sorted(ids, key=lambda t: (-strength[t], t))[:TOP_TOPICS]
+    info = {
+        r["topic_id"]: r
+        for r in conn.execute(
+            sql(
+                "SELECT t.Topic_ID, t.Topic_Name, "
+                "  (SELECT COUNT(*) FROM PAPER_TOPIC pt WHERE pt.Topic_ID = t.Topic_ID) AS paper_count, "
+                "  rt.Trend_Label, rt.Score AS trend_score, rt.Period_Year AS trend_year "
+                "FROM TOPIC t "
+                "LEFT JOIN LATERAL (SELECT Trend_Label, Score, Period_Year FROM RESEARCH_TREND r "
+                "  WHERE r.Topic_ID = t.Topic_ID ORDER BY Period_Year DESC LIMIT 1) rt ON TRUE "
+                "WHERE t.Topic_ID = ANY(:ids)"
+            ),
+            {"ids": chosen},
+        ).mappings()
+    }
+    out = []
+    for t in chosen:
+        r = info.get(t)
+        if r is None:
+            continue
+        via = "both" if t in direct and t in neighbour else "keyword" if t in direct else "neighbours"
+        out.append({
+            "topic_id": t, "name": r["topic_name"], "strength": round(strength[t], 4), "matched_via": via,
+            "keyword_score": round(direct[t], 4) if t in direct else None,
+            "neighbour_score": round(neighbour[t], 4) if t in neighbour else None,
+            "paper_count": int(r["paper_count"]),
+            "trend_label": r["trend_label"],
+            "trend_score": float(r["trend_score"]) if r["trend_score"] is not None else None,
+            "trend_year": r["trend_year"],
+        })
+    return out
+
+
+# ---- novelty ----------------------------------------------------------------
+
+def novelty(sims: np.ndarray | None, model: CorpusModel | None, kws: list[dict]) -> dict:
+    gaps = [k["term"] for k in kws if k["coverage"] in (ABSENT, RARE)][:10]
+    absent = sum(1 for k in kws if k["coverage"] == ABSENT)
+    if model is None or sims is None:
+        return {"crowdedness": None, "percentile": None, "band": None, "gaps": gaps,
+                "absent_keyword_share": round(absent / len(kws), 4) if kws else 0.0}
+    crowd = mean_top_k(sims)
+    pct = model.crowdedness_percentile(crowd)
+    band = next(name for limit, name in BANDS if pct < limit)
+    return {"crowdedness": round(crowd, 4), "percentile": pct, "band": band, "gaps": gaps,
+            "absent_keyword_share": round(absent / len(kws), 4) if kws else 0.0}
+
+
+# ---- entry point ------------------------------------------------------------
+
+def analyse(conn, body: str, model: CorpusModel | None) -> dict:
+    """The full report for one manuscript text."""
+    notices: list[str] = []
+    kws = keywords(conn, body, model)
+    if model is None:
+        notices.append("The corpus has no papers with text yet, so only keywords were extracted.")
+        similar, sims = [], None
+    else:
+        similar, sims = similar_papers(conn, body, model)
+        if not similar:
+            notices.append("No corpus paper shares any terms with this text.")
+    topics = topic_placement(conn, kws, similar)
+    return {
+        "keywords": kws,
+        "similar": similar,
+        "topics": topics,
+        "novelty": novelty(sims, model, kws),
+        "notices": notices,
+        "method": {"algorithm": ALGORITHM, "parameters": parameters()},
+        "corpus": {"papers": model.size if model else 0, "max_paper_id": model.key[1] if model else 0},
+        "analysed_at": datetime.now(timezone.utc),
+    }

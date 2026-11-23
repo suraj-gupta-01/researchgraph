@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Generic, TypeVar
+from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -599,3 +599,90 @@ class SessionOut(BaseModel):
 class AccountOut(BaseModel):
     username: str
     role: str
+
+
+# ---- manuscripts (upload and compare, docs/plans/manuscript-compare.md) ----
+
+class ManuscriptKeyword(BaseModel):
+    term: str
+    score: float                 # in [0, 1], relative to the top keyword
+    count: int                   # occurrences in the manuscript
+    corpus_papers: int           # corpus papers containing it (text or topic)
+    coverage: Literal["covered", "rare", "absent"]
+    topic_id: int | None         # the TOPIC this term names, if any
+
+
+class SimilarPaper(BaseModel):
+    paper_id: int
+    title: str
+    publication_year: int
+    citation_count: int
+    venue_id: int | None
+    venue_name: str | None
+    similarity: float            # cosine, TF-IDF over title + abstract
+    shared_terms: list[str]
+
+
+class TopicPlacement(BaseModel):
+    topic_id: int
+    name: str
+    strength: float
+    matched_via: Literal["keyword", "neighbours", "both"]
+    keyword_score: float | None
+    neighbour_score: float | None
+    paper_count: int
+    trend_label: str | None      # latest RESEARCH_TREND label
+    trend_score: float | None
+    trend_year: int | None
+
+
+class ManuscriptNovelty(BaseModel):
+    crowdedness: float | None    # mean similarity of the nearest papers
+    percentile: float | None     # vs the corpus's own papers
+    band: Literal["sparse", "moderate", "crowded"] | None
+    gaps: list[str]              # keywords the corpus barely or never covers
+    absent_keyword_share: float
+
+
+class ManuscriptMethod(BaseModel):
+    algorithm: str
+    parameters: dict[str, str | int | float]
+
+
+class ManuscriptSource(BaseModel):
+    kind: Literal["pdf", "docx", "text"]
+    filename: str | None
+    bytes: int | None
+    pages: int | None
+    chars: int
+
+
+class ManuscriptCorpus(BaseModel):
+    papers: int
+    max_paper_id: int
+
+
+class ManuscriptSummary(BaseModel):
+    id: str
+    title: str | None
+    created_at: datetime
+    analysed_at: datetime
+    source_kind: Literal["pdf", "docx", "text"]
+    top_keywords: list[str]
+
+
+class ManuscriptReport(BaseModel):
+    id: str
+    title: str | None
+    created_at: datetime
+    analysed_at: datetime
+    source: ManuscriptSource
+    abstract: str | None
+    notices: list[str]
+    keywords: list[ManuscriptKeyword]
+    similar: list[SimilarPaper]
+    topics: list[TopicPlacement]
+    novelty: ManuscriptNovelty
+    method: ManuscriptMethod
+    corpus: ManuscriptCorpus
+    stale: bool                  # the corpus changed since this analysis
