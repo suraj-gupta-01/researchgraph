@@ -692,7 +692,8 @@ export interface paths {
          * Create Manuscript
          * @description Extracts, analyses and stores a manuscript; returns its report.
          *     413 too large, 415 not a PDF/DOCX, 422 unreadable or too little text,
-         *     409 history full, 429 too many analyses.
+         *     409 history full, 429 too many analyses. Image-only PDF pages are read
+         *     with OCR (up to 15), which can take several seconds per page.
          */
         post: operations["create_manuscript_manuscripts_post"];
         delete?: never;
@@ -1250,6 +1251,19 @@ export interface components {
             /** Topics Status */
             topics_status: string;
         };
+        /** CommunityFit */
+        CommunityFit: {
+            /** Community Id */
+            community_id: number;
+            /** Label */
+            label: string | null;
+            /** Share */
+            share: number;
+            /** Members In Neighbourhood */
+            members_in_neighbourhood: number;
+            /** Member Count */
+            member_count: number;
+        };
         /** CommunityGraph */
         CommunityGraph: {
             /** Nodes */
@@ -1625,7 +1639,7 @@ export interface components {
             algorithm: string;
             /** Parameters */
             parameters: {
-                [key: string]: string | number;
+                [key: string]: string | number | null;
             };
         };
         /** ManuscriptNovelty */
@@ -1669,6 +1683,21 @@ export interface components {
             /** Topics */
             topics: components["schemas"]["TopicPlacement"][];
             novelty: components["schemas"]["ManuscriptNovelty"];
+            /**
+             * Communities
+             * @default []
+             */
+            communities: components["schemas"]["CommunityFit"][];
+            /**
+             * Authors
+             * @default []
+             */
+            authors: components["schemas"]["ResearcherFit"][];
+            /**
+             * Venues
+             * @default []
+             */
+            venues: components["schemas"]["VenueFit"][];
             method: components["schemas"]["ManuscriptMethod"];
             corpus: components["schemas"]["ManuscriptCorpus"];
             /** Stale */
@@ -1689,6 +1718,11 @@ export interface components {
             pages: number | null;
             /** Chars */
             chars: number;
+            /**
+             * Ocr Pages
+             * @default 0
+             */
+            ocr_pages: number;
         };
         /** ManuscriptSummary */
         ManuscriptSummary: {
@@ -1994,6 +2028,25 @@ export interface components {
             /** Definition */
             definition: string;
         };
+        /** ResearcherFit */
+        ResearcherFit: {
+            /** Author Id */
+            author_id: number;
+            /** Name */
+            name: string;
+            /** Share */
+            share: number;
+            /** Similar Papers */
+            similar_papers: number;
+            /** Paper Count */
+            paper_count: number;
+            /** Is Bridge */
+            is_bridge: boolean;
+            /** Bridge Score */
+            bridge_score: number | null;
+            /** Communities */
+            communities: string[];
+        };
         /** SearchMeta */
         SearchMeta: {
             /** Mongo */
@@ -2066,6 +2119,10 @@ export interface components {
             venue_name: string | null;
             /** Similarity */
             similarity: number;
+            /** Lexical */
+            lexical?: number | null;
+            /** Semantic */
+            semantic?: number | null;
             /** Shared Terms */
             shared_terms: string[];
         };
@@ -2272,6 +2329,19 @@ export interface components {
             venue_name: string;
             /** Paper Count */
             paper_count: number;
+        };
+        /** VenueFit */
+        VenueFit: {
+            /** Venue Id */
+            venue_id: number;
+            /** Name */
+            name: string;
+            /** Venue Type */
+            venue_type: string | null;
+            /** Share */
+            share: number;
+            /** Similar Papers */
+            similar_papers: number;
         };
         /** VenueRef */
         VenueRef: {

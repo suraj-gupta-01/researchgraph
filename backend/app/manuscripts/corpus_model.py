@@ -39,6 +39,10 @@ NGRAMS = (1, 3)
 CROWD_K = 5                                         # neighbours in the crowdedness mean
 CACHE_TTL_S = 600
 _LOO_CHUNK = 512
+# Hybrid similarity when the embedding model is available: equal parts
+# shared wording (TF-IDF cosine) and meaning (embedding cosine).
+LEXICAL_WEIGHT = 0.5
+SEMANTIC_WEIGHT = 0.5
 
 
 def analyzer_kwargs() -> dict:
@@ -53,7 +57,13 @@ class CorpusModel:
     docs: list[str]
     vectorizer: TfidfVectorizer
     matrix: csr_matrix              # L2-normalized rows, one per paper_ids entry
-    loo_crowdedness: np.ndarray     # sorted ascending
+    loo_crowdedness: np.ndarray     # sorted ascending, on the combined similarity
+    embeddings: np.ndarray | None = None   # L2-normalized rows aligned with paper_ids
+    embedder_name: str | None = None
+
+    @property
+    def semantic(self) -> bool:
+        return self.embeddings is not None
 
     @property
     def size(self) -> int:
@@ -83,7 +93,13 @@ def mean_top_k(sims: np.ndarray, k: int = CROWD_K) -> float:
     return float(top.sum() / k)
 
 
-def _loo_crowdedness(matrix: csr_matrix) -> np.ndarray:
+def combine(lexical: np.ndarray, semantic: np.ndarray | None) -> np.ndarray:
+    if semantic is None:
+        return lexical
+    return LEXICAL_WEIGHT * lexical + SEMANTIC_WEIGHT * np.clip(semantic, 0.0, 1.0)
+
+
+def _loo_crowdedness(matrix: csr_matrix, embeddings: np.ndarray | None = None) -> np.ndarray:
     n = matrix.shape[0]
     out = np.zeros(n, dtype=np.float64)
     if n < 2:
@@ -91,6 +107,8 @@ def _loo_crowdedness(matrix: csr_matrix) -> np.ndarray:
     t = matrix.T.tocsc()
     for start in range(0, n, _LOO_CHUNK):
         block = (matrix[start:start + _LOO_CHUNK] @ t).toarray().astype(np.float32)
+        if embeddings is not None:
+            block = combine(block, embeddings[start:start + _LOO_CHUNK] @ embeddings.T)
         for i in range(block.shape[0]):
             row = block[i]
             row[start + i] = 0.0                     # exclude the paper itself
@@ -103,7 +121,7 @@ def corpus_key(conn) -> tuple[int, int]:
     return int(n), int(max_id)
 
 
-def _corpus_docs(conn) -> tuple[list[int], list[str]]:
+def corpus_docs(conn) -> tuple[list[int], list[str]]:
     # Same fetch extract_topics uses, so both see identical text.
     from ingestion.extract_topics import _fetch_mongo_text, _fetch_papers
 
@@ -117,7 +135,7 @@ def _corpus_docs(conn) -> tuple[list[int], list[str]]:
 def build(conn) -> CorpusModel | None:
     """A fresh model, or None when the corpus has no usable text."""
     key = corpus_key(conn)
-    ids, docs = _corpus_docs(conn)
+    ids, docs = corpus_docs(conn)
     keep = [(i, d) for i, d in zip(ids, docs) if d]
     if not keep:
         return None
@@ -127,12 +145,35 @@ def build(conn) -> CorpusModel | None:
         matrix = vectorizer.fit_transform(docs).tocsr()
     except ValueError:                               # every token was a stop word
         return None
+    embeddings, embedder_name = _corpus_embeddings(ids, docs)
     t0 = time.perf_counter()
-    loo = _loo_crowdedness(matrix)
-    log.info("Manuscript corpus model: %d papers, %d terms (calibration %.2fs)",
-             len(ids), len(vectorizer.vocabulary_), time.perf_counter() - t0)
+    loo = _loo_crowdedness(matrix, embeddings)
+    log.info("Manuscript corpus model: %d papers, %d terms, embeddings %s (calibration %.2fs)",
+             len(ids), len(vectorizer.vocabulary_), embedder_name or "off", time.perf_counter() - t0)
     return CorpusModel(key=key, built_at=time.time(), paper_ids=ids, docs=docs,
-                       vectorizer=vectorizer, matrix=matrix, loo_crowdedness=loo)
+                       vectorizer=vectorizer, matrix=matrix, loo_crowdedness=loo,
+                       embeddings=embeddings, embedder_name=embedder_name)
+
+
+def _corpus_embeddings(ids: list[int], docs: list[str]) -> tuple[np.ndarray | None, str | None]:
+    """Stored vectors for every paper (embedding any that are missing or
+    out of date first), or (None, None) without an embedder. A failure here
+    never breaks the comparison: it falls back to TF-IDF alone."""
+    from app.manuscripts.embeddings import get_embedder
+    from ingestion import embed_papers
+
+    embedder = get_embedder()
+    if embedder is None:
+        return None, None
+    try:
+        embed_papers.sync(ids, docs, embedder)
+        stored = embed_papers.load(ids, embedder.name)
+    except Exception:                                # noqa: BLE001
+        log.warning("Corpus embeddings unavailable; using TF-IDF only", exc_info=True)
+        return None, None
+    if len(stored) != len(ids):
+        return None, None
+    return np.vstack([stored[i] for i in ids]).astype(np.float32), embedder.name
 
 
 _lock = threading.Lock()

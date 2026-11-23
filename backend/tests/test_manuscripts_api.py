@@ -10,7 +10,8 @@ from fastapi.testclient import TestClient
 from app import auth, config
 from app.manuscripts import corpus_model, extract, store
 from app.routers import manuscripts as router_mod
-from tests.manuscript_fixtures import HEALTHCARE_LINES, HEALTHCARE_TEXT, make_docx, make_pdf
+from app.manuscripts import ocr
+from tests.manuscript_fixtures import HEALTHCARE_LINES, HEALTHCARE_TEXT, SCANNED_TEXT, make_docx, make_image_pdf, make_pdf
 
 CSRF = {auth.CSRF_HEADER: auth.CSRF_VALUE}
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -18,12 +19,18 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 
 @pytest.fixture(scope="module", autouse=True)
 def _pipeline(seeded, mongo):
-    """Topics and trends exist, as after a real pipeline run."""
+    """Topics, trends, communities and influence exist, as after a real pipeline run."""
+    from graph.build_graph import build_and_summarize
+    from graph.communities import detect_and_store as detect_communities
+    from graph.influence import detect_and_store as detect_influence
     from graph.trends import detect_and_store
     from ingestion.extract_topics import extract_topics
 
     extract_topics()
+    build_and_summarize()
+    detect_communities()
     detect_and_store()
+    detect_influence()
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +60,8 @@ def test_paste_text_creates_a_report(client):
     assert r.status_code == 201, r.text
     body = r.json()
     assert len(body["id"]) == 32 and body["title"] == "My draft"
-    assert body["source"] == {"kind": "text", "filename": None, "bytes": None, "pages": None, "chars": body["source"]["chars"]}
+    assert body["source"] == {"kind": "text", "filename": None, "bytes": None, "pages": None,
+                              "chars": body["source"]["chars"], "ocr_pages": 0}
     assert body["keywords"] and body["similar"] and body["topics"]
     assert body["stale"] is False
     assert "The references section was left out of the analysis." in body["notices"]
@@ -147,6 +155,26 @@ def test_neither_or_both_inputs(client):
 def test_wrong_type_is_415_whatever_the_name(client):
     r = _post_file(client, "looks-like.pdf", b"just some text pretending", "application/pdf")
     assert r.status_code == 415
+
+
+@pytest.mark.skipif(not ocr.available(), reason="tesseract not installed")
+def test_scanned_pdf_upload_is_read_with_ocr(client):
+    r = _post_file(client, "scan.pdf", make_image_pdf(SCANNED_TEXT + " " + SCANNED_TEXT), "application/pdf")
+    assert r.status_code == 201, r.text
+    assert r.json()["source"]["ocr_pages"] == 1
+    assert any("read with OCR" in n for n in r.json()["notices"])
+
+
+def test_report_has_people_and_venues(client):
+    body = _post_text(client).json()
+    assert body["communities"] and body["authors"] and body["venues"]
+
+
+def test_old_reports_without_people_and_venues_still_load(client, mongo):
+    mid = _post_text(client).json()["id"]
+    mongo[store.COLLECTION].update_one({"_id": mid}, {"$unset": {"report.communities": "", "report.authors": "", "report.venues": ""}})
+    r = client.get(f"/manuscripts/{mid}")
+    assert r.status_code == 200 and r.json()["communities"] == [] and r.json()["venues"] == []
 
 
 def test_scanned_pdf_is_422(client):

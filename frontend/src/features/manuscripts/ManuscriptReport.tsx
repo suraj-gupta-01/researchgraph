@@ -11,15 +11,37 @@ import {
   type ManuscriptReport as Report,
 } from "../../api/manuscripts";
 import { formatCount, formatDate } from "../../lib/format";
-import { KeywordTable, NoveltyPanel, SimilarPapers, TopicPlacementTable } from "./ReportSections";
+import {
+  CommunityFitTable,
+  KeywordTable,
+  NoveltyPanel,
+  ResearcherTable,
+  SimilarPapers,
+  TopicPlacementTable,
+  VenueList,
+} from "./ReportSections";
 
 function sourceLine(r: Report): string {
   const s = r.source;
   const kind = s.kind === "pdf" ? "PDF" : s.kind === "docx" ? "Word document" : "Pasted text";
   const parts = [s.filename ? `${kind} “${s.filename}”` : kind];
   if (s.pages) parts.push(`${s.pages} ${s.pages === 1 ? "page" : "pages"}`);
+  if (s.ocr_pages) parts.push(`${s.ocr_pages} read with OCR`);
   parts.push(`${formatCount(s.chars)} characters analysed`);
   return parts.join(" · ");
+}
+
+function explainMethod(r: Report): string {
+  const model = r.method.parameters.semantic_model;
+  const ranking =
+    typeof model === "string" && model !== "none"
+      ? `equal parts shared wording (TF-IDF cosine) and meaning (cosine of ${model} sentence embeddings, computed on this server)`
+      : "shared wording (TF-IDF cosine)";
+  return (
+    "TF-IDF over corpus titles and abstracts (1-3 word phrases). Keywords are weighted by use in the manuscript times rarity in the corpus. " +
+    `Similar papers are ranked by ${ranking}. Topics come from phrases that name a topic and from the topics of the nearest papers, ` +
+    "with each topic's latest trend label. Communities, researchers and venues are weighted by how close their papers are."
+  );
 }
 
 function Section({ id, title, children }: { id: string; title: string; children: React.ReactNode }) {
@@ -154,11 +176,32 @@ export default function ManuscriptReport() {
         <NoveltyPanel novelty={report.novelty} />
       </Section>
 
+      <Section id="ms-communities" title="Research communities it fits">
+        <p className="mt-1 text-sm text-muted">The communities whose members wrote the closest papers.</p>
+        <div className="mt-3">
+          <CommunityFitTable communities={report.communities ?? []} />
+        </div>
+      </Section>
+
+      <Section id="ms-researchers" title="Researchers working on this">
+        <p className="mt-1 text-sm text-muted">
+          Authors of the closest papers: possible reviewers, collaborators or related work to cite. Check for conflicts of interest before
+          suggesting a reviewer.
+        </p>
+        <div className="mt-3">
+          <ResearcherTable authors={report.authors ?? []} />
+        </div>
+      </Section>
+
+      <Section id="ms-venues" title="Where similar work appears">
+        <VenueList venues={report.venues ?? []} />
+      </Section>
+
       <Method
         algorithm={report.method.algorithm}
         detectionDate={report.analysed_at}
         linkToMethods={false}
-        explanation="TF-IDF over corpus titles and abstracts (1-3 word phrases). Keywords are weighted by use in the manuscript times rarity in the corpus; similar papers by cosine similarity; topics come from phrases that name a topic and from the topics of the nearest papers, with each topic's latest trend label."
+        explanation={explainMethod(report)}
       />
     </div>
   );

@@ -16,7 +16,7 @@ const report = (over: Partial<Report> = {}): Report => ({
   title: "Federated Learning Across Hospitals",
   created_at: "2026-11-23T10:00:00Z",
   analysed_at: "2026-11-23T10:00:00Z",
-  source: { kind: "pdf", filename: "draft.pdf", bytes: 1234, pages: 3, chars: 9000 },
+  source: { kind: "pdf", filename: "draft.pdf", bytes: 1234, pages: 3, chars: 9000, ocr_pages: 2 },
   abstract: "We apply federated learning to clinical data.",
   notices: ["The references section was left out of the analysis."],
   keywords: [
@@ -32,6 +32,8 @@ const report = (over: Partial<Report> = {}): Report => ({
       venue_id: 1,
       venue_name: "Workshop on Example Health Informatics",
       similarity: 0.48,
+      lexical: 0.41,
+      semantic: 0.55,
       shared_terms: ["medical imaging", "hospitals"],
     },
   ],
@@ -50,7 +52,13 @@ const report = (over: Partial<Report> = {}): Report => ({
     },
   ],
   novelty: { crowdedness: 0.44, percentile: 12.5, band: "sparse", gaps: ["quantum hedgehog routing"], absent_keyword_share: 0.04 },
-  method: { algorithm: "manuscript-tfidf-v1", parameters: { top_keywords: 25 } },
+  communities: [{ community_id: 3, label: "Federated Learning + Clinical Data", share: 0.62, members_in_neighbourhood: 9, member_count: 12 }],
+  authors: [
+    { author_id: 11, name: "Priya Nair", share: 0.12, similar_papers: 4, paper_count: 9, is_bridge: true, bridge_score: 0.3, communities: ["Federated Learning + Clinical Data", "Federated Learning + Edge Computing"] },
+    { author_id: 12, name: "Wei Zhang", share: 0.08, similar_papers: 2, paper_count: 5, is_bridge: false, bridge_score: null, communities: [] },
+  ],
+  venues: [{ venue_id: 4, name: "Workshop on Example Health Informatics", venue_type: "workshop", share: 0.5, similar_papers: 3 }],
+  method: { algorithm: "manuscript-hybrid-v2(tfidf+all-MiniLM-L6-v2)", parameters: { top_keywords: 25, semantic_model: "sentence-transformers/all-MiniLM-L6-v2" } },
   corpus: { papers: 140, max_paper_id: 140 },
   stale: false,
   ...over,
@@ -137,7 +145,7 @@ describe("ManuscriptReport", () => {
     vi.stubGlobal("fetch", vi.fn(() => json(report())));
     renderReport();
     expect(await screen.findByRole("heading", { level: 1, name: "Federated Learning Across Hospitals" })).toBeTruthy();
-    expect(screen.getByText(/PDF “draft.pdf” · 3 pages/)).toBeTruthy();
+    expect(screen.getByText(/PDF “draft.pdf” · 3 pages · 2 read with OCR/)).toBeTruthy();
     expect(screen.getByText("The references section was left out of the analysis.")).toBeTruthy();
 
     const keywords = screen.getByRole("region", { name: "Key phrases" });
@@ -147,6 +155,21 @@ describe("ManuscriptReport", () => {
     const similar = screen.getByRole("region", { name: "Most similar papers" });
     expect(within(similar).getByRole("link", { name: /Sparse Updates/ }).getAttribute("href")).toBe("/papers/28");
     expect(within(similar).getByText("Shared: medical imaging, hospitals")).toBeTruthy();
+    expect(within(similar).getByText(/Wording 0.41 · meaning 0.55/)).toBeTruthy();
+
+    const communities = screen.getByRole("region", { name: "Research communities it fits" });
+    expect(within(communities).getByRole("link", { name: "Federated Learning + Clinical Data" }).getAttribute("href")).toBe("/communities/3");
+    expect(within(communities).getByText("62%")).toBeTruthy();
+    expect(within(communities).getByText("9 of 12")).toBeTruthy();
+
+    const researchers = screen.getByRole("region", { name: "Researchers working on this" });
+    expect(within(researchers).getByRole("link", { name: "Priya Nair" }).getAttribute("href")).toBe("/authors/11");
+    expect(within(researchers).getAllByText("Bridge")).toHaveLength(1);
+    expect(within(researchers).getByText(/conflicts of interest/)).toBeTruthy();
+
+    const venues = screen.getByRole("region", { name: "Where similar work appears" });
+    expect(within(venues).getByRole("link", { name: "Workshop on Example Health Informatics" }).getAttribute("href")).toBe("/venues/4");
+    expect(within(venues).getByText(/3 close papers · 50%/)).toBeTruthy();
 
     const topics = screen.getByRole("region", { name: "Topics and trends" });
     expect(within(topics).getByText("Emerging")).toBeTruthy();
@@ -171,6 +194,14 @@ describe("ManuscriptReport", () => {
     expect(String(url)).toMatch(/\/reanalyse$/);
   });
 
+  it("hides the wording/meaning split for a lexical-only report", async () => {
+    const r = report();
+    vi.stubGlobal("fetch", vi.fn(() => json({ ...r, similar: r.similar.map((p) => ({ ...p, semantic: null })) })));
+    renderReport();
+    await screen.findByRole("region", { name: "Most similar papers" });
+    expect(screen.queryByText(/Wording/)).toBeNull();
+  });
+
   it("says not found for a missing or someone else's id", async () => {
     vi.stubGlobal("fetch", vi.fn(() => json({ detail: "Manuscript not found" }, 404)));
     renderReport();
@@ -181,13 +212,25 @@ describe("ManuscriptReport", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
-        json(report({ similar: [], topics: [], novelty: { crowdedness: null, percentile: null, band: null, gaps: [], absent_keyword_share: 0 } })),
+        json(
+          report({
+            similar: [],
+            topics: [],
+            communities: [],
+            authors: [],
+            venues: [],
+            novelty: { crowdedness: null, percentile: null, band: null, gaps: [], absent_keyword_share: 0 },
+          }),
+        ),
       ),
     );
     renderReport();
     expect(await screen.findByText(/Not measured/)).toBeTruthy();
     expect(screen.getByText(/No corpus paper shares terms/)).toBeTruthy();
     expect(screen.getByText(/matches no existing topic/)).toBeTruthy();
+    expect(screen.getByText(/No research community/)).toBeTruthy();
+    expect(screen.getByText(/No researchers found/)).toBeTruthy();
+    expect(screen.getByText(/no recorded venue/)).toBeTruthy();
   });
 });
 

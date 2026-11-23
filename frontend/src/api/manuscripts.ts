@@ -6,6 +6,9 @@ export type ManuscriptKeyword = Schemas["ManuscriptKeyword"];
 export type SimilarPaper = Schemas["SimilarPaper"];
 export type TopicPlacement = Schemas["TopicPlacement"];
 export type ManuscriptNovelty = Schemas["ManuscriptNovelty"];
+export type CommunityFit = Schemas["CommunityFit"];
+export type ResearcherFit = Schemas["ResearcherFit"];
+export type VenueFit = Schemas["VenueFit"];
 
 /** Mirrors the backend limits (app/manuscripts/extract.py), so the form can
  * refuse early. The API enforces them regardless. */

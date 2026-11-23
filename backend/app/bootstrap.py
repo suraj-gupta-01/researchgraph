@@ -11,6 +11,9 @@ Runs before uvicorn (see the Dockerfile CMD):
      synthetic dev corpus and runs every analysis (ingestion.seed_dev). A
      non-empty database is never touched, so real data from run_ingestion
      survives restarts. Set SEED_ON_EMPTY=false to start empty instead.
+  3. Embeds any corpus paper without a current embedding (manuscript
+     comparison, ingestion/embed_papers.py), so the first upload does not
+     pay for it. Skipped when no embedding model is installed.
 
 Never fatal: if anything here fails, the API still starts and /health and
 the empty states say what is missing.
@@ -57,9 +60,15 @@ def seed_if_empty() -> None:
     seed_main()
 
 
+def embed_corpus() -> None:
+    from ingestion.embed_papers import embed_corpus as run
+
+    run()
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    for step in (ensure_query_lab_objects, seed_if_empty):
+    for step in (ensure_query_lab_objects, seed_if_empty, embed_corpus):
         try:
             step()
         except Exception:                # noqa: BLE001 -- start the API regardless

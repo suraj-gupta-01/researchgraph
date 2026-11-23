@@ -275,6 +275,9 @@ def main() -> None:
     log.info("Influence: %d authors scored, %d bridge researchers", influence_run["authors_scored"],
               influence_run["bridge_researchers_found"])
     log.info("Provenance validation ok: %s", run_validation()["ok"])
+    from ingestion.embed_papers import embed_corpus
+
+    log.info("Corpus embeddings: %s", embed_corpus())
 
 
 if __name__ == "__main__":

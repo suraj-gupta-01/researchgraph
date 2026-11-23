@@ -18,6 +18,8 @@ import re
 import zipfile
 from dataclasses import dataclass, field
 
+from app.manuscripts import ocr
+
 log = logging.getLogger("researchgraph.manuscripts")
 
 MAX_BYTES = 10 * 1024 * 1024          # per upload
@@ -25,6 +27,7 @@ MAX_PAGES = 60                        # PDF pages read
 MAX_CHARS = 200_000                   # text kept (paste or extracted)
 MAX_DOCX_UNCOMPRESSED = 50 * 1024 * 1024
 MIN_WORDS = 30                        # below this there is nothing to analyse
+MIN_PAGE_CHARS = 20                   # a PDF page with less text than this is treated as an image
 
 PDF, DOCX, TEXT = "pdf", "docx", "text"
 
@@ -45,6 +48,7 @@ class Extracted:
     title: str | None = None
     abstract: str | None = None
     pages: int | None = None
+    ocr_pages: int = 0
     notices: list[str] = field(default_factory=list)
 
 
@@ -66,7 +70,7 @@ def sniff(data: bytes) -> str:
 
 # ---- parsers ----------------------------------------------------------------
 
-def _from_pdf(data: bytes) -> tuple[str, str | None, int, list[str]]:
+def _from_pdf(data: bytes) -> tuple[str, str | None, int, list[str], int]:
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
 
@@ -87,12 +91,30 @@ def _from_pdf(data: bytes) -> tuple[str, str | None, int, list[str]]:
         raise ExtractionError(422, "Could not read the PDF (it may be damaged)") from exc
     if total > MAX_PAGES:
         notices.append(f"Only the first {MAX_PAGES} of {total} pages were read.")
-    text_pages = sum(1 for p in parts if p.strip())
+
+    blank = [i for i, p in enumerate(parts) if len("".join(p.split())) < MIN_PAGE_CHARS]
+    ocr_count = 0
+    if blank and ocr.available():
+        recognised = ocr.ocr_pages(data, blank)
+        for i, text in recognised.items():
+            if len("".join(text.split())) >= MIN_PAGE_CHARS:
+                parts[i] = text
+                ocr_count += 1
+        if ocr_count:
+            notices.append(
+                f"{ocr_count} {'page was' if ocr_count == 1 else 'pages were'} read with OCR (text recognition "
+                "from the page image), so some words may be misread."
+            )
+        if len(blank) > ocr.MAX_PAGES:
+            notices.append(f"OCR is limited to {ocr.MAX_PAGES} pages; later image-only pages were skipped.")
+    text_pages = sum(1 for p in parts if len("".join(p.split())) >= MIN_PAGE_CHARS)
     if text_pages == 0:
-        raise ExtractionError(422, "The PDF has no text layer (scanned image?). OCR is not supported")
+        if ocr.available():
+            raise ExtractionError(422, "No readable text was found in the PDF, even with OCR")
+        raise ExtractionError(422, "The PDF has no text layer (scanned image?) and OCR is not available")
     if text_pages < len(parts):
         notices.append(f"{len(parts) - text_pages} of {len(parts)} pages had no extractable text.")
-    return "\n".join(parts), str(meta_title) if meta_title else None, total, notices
+    return "\n".join(parts), str(meta_title) if meta_title else None, total, notices, ocr_count
 
 
 def _from_docx(data: bytes) -> tuple[str, str | None]:
@@ -189,12 +211,13 @@ def extract(*, data: bytes | None = None, text: str | None = None, title: str | 
     meta_title = None
     notices: list[str] = []
     pages = None
+    ocr_count = 0
     if data is not None:
         if len(data) > MAX_BYTES:
             raise ExtractionError(413, f"The file is larger than {MAX_BYTES // (1024 * 1024)} MB")
         kind = sniff(data)
         if kind == PDF:
-            raw, meta_title, pages, notices = _from_pdf(data)
+            raw, meta_title, pages, notices, ocr_count = _from_pdf(data)
         else:
             raw, meta_title = _from_docx(data)
     else:
@@ -216,4 +239,5 @@ def extract(*, data: bytes | None = None, text: str | None = None, title: str | 
     if abstract is None and kind != TEXT:
         notices.append("No abstract heading was found; the whole text is used.")
     final_title = " ".join(title.split())[:300] if title and title.strip() else guess_title(body, meta_title)
-    return Extracted(kind=kind, text=body, title=final_title, abstract=abstract, pages=pages, notices=notices)
+    return Extracted(kind=kind, text=body, title=final_title, abstract=abstract, pages=pages, ocr_pages=ocr_count,
+                     notices=notices)

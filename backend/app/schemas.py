@@ -619,7 +619,9 @@ class SimilarPaper(BaseModel):
     citation_count: int
     venue_id: int | None
     venue_name: str | None
-    similarity: float            # cosine, TF-IDF over title + abstract
+    similarity: float            # combined: lexical, or 0.5 lexical + 0.5 semantic
+    lexical: float | None = None  # TF-IDF cosine over title + abstract
+    semantic: float | None = None  # embedding cosine; None without the model
     shared_terms: list[str]
 
 
@@ -646,7 +648,7 @@ class ManuscriptNovelty(BaseModel):
 
 class ManuscriptMethod(BaseModel):
     algorithm: str
-    parameters: dict[str, str | int | float]
+    parameters: dict[str, str | int | float | None]
 
 
 class ManuscriptSource(BaseModel):
@@ -655,11 +657,39 @@ class ManuscriptSource(BaseModel):
     bytes: int | None
     pages: int | None
     chars: int
+    ocr_pages: int = 0           # PDF pages read with OCR
 
 
 class ManuscriptCorpus(BaseModel):
     papers: int
     max_paper_id: int
+
+
+class CommunityFit(BaseModel):
+    community_id: int
+    label: str | None
+    share: float                 # of the nearest papers' similarity, via their authors
+    members_in_neighbourhood: int
+    member_count: int
+
+
+class ResearcherFit(BaseModel):
+    author_id: int
+    name: str
+    share: float
+    similar_papers: int          # of the nearest papers they wrote
+    paper_count: int             # in the whole corpus
+    is_bridge: bool              # spans 2+ communities (AUTHOR_INFLUENCE)
+    bridge_score: float | None
+    communities: list[str]
+
+
+class VenueFit(BaseModel):
+    venue_id: int
+    name: str
+    venue_type: str | None
+    share: float
+    similar_papers: int
 
 
 class ManuscriptSummary(BaseModel):
@@ -683,6 +713,9 @@ class ManuscriptReport(BaseModel):
     similar: list[SimilarPaper]
     topics: list[TopicPlacement]
     novelty: ManuscriptNovelty
+    communities: list[CommunityFit] = []
+    authors: list[ResearcherFit] = []
+    venues: list[VenueFit] = []
     method: ManuscriptMethod
     corpus: ManuscriptCorpus
     stale: bool                  # the corpus changed since this analysis

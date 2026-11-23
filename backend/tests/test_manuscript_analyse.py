@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from app.manuscripts import analyse, corpus_model, extract
+from app.manuscripts import analyse, corpus_model, embeddings, extract
 from tests.manuscript_fixtures import HEALTHCARE_TEXT
 
 HEALTH_WORDS = ("hospital", "clinical", "medical", "healthcare")
@@ -13,12 +13,18 @@ HEALTH_WORDS = ("hospital", "clinical", "medical", "healthcare")
 
 @pytest.fixture(scope="module")
 def pipeline(seeded, mongo):
-    """Topics and trends exist, as after a real pipeline run."""
+    """Topics, trends, communities and influence exist, as after a real pipeline run."""
+    from graph.build_graph import build_and_summarize
+    from graph.communities import detect_and_store as detect_communities
+    from graph.influence import detect_and_store as detect_influence
     from graph.trends import detect_and_store
     from ingestion.extract_topics import extract_topics
 
     extract_topics()
+    build_and_summarize()
+    detect_communities()
     detect_and_store()
+    detect_influence()
     corpus_model.invalidate()
     yield
     corpus_model.invalidate()
@@ -26,9 +32,9 @@ def pipeline(seeded, mongo):
 
 @pytest.fixture(scope="module")
 def report(pipeline, engine):
-    body = extract.extract(text=HEALTHCARE_TEXT).text
     with engine.connect() as conn:
-        return analyse.analyse(conn, body, corpus_model.get_model(conn))
+        ex = extract.extract(text=HEALTHCARE_TEXT)
+        return analyse.analyse(conn, ex.text, corpus_model.get_model(conn), title=ex.title, abstract=ex.abstract)
 
 
 def _terms(report):
@@ -98,7 +104,7 @@ def test_novelty_is_calibrated(report):
 def test_report_carries_method_and_corpus(report, engine):
     from tests.conftest import q
 
-    assert report["method"]["algorithm"] == analyse.ALGORITHM
+    assert report["method"]["algorithm"] == analyse.algorithm(report["method"]["parameters"]["semantic_model"] if report["method"]["parameters"]["semantic_model"] != "none" else None)
     assert report["corpus"]["papers"] == q(engine, "SELECT COUNT(*) FROM PAPER")[0][0]
 
 
@@ -106,8 +112,8 @@ def test_unrelated_text_lands_in_sparse_territory(pipeline, engine):
     body = " ".join(["Volcanic basalt erupts near glaciers; tephra layers record eruptions over centuries."] * 12)
     with engine.connect() as conn:
         r = analyse.analyse(conn, body, corpus_model.get_model(conn))
-    assert r["similar"] == [] and "No corpus paper shares any terms with this text." in r["notices"]
-    assert r["novelty"]["band"] == "sparse" and r["novelty"]["crowdedness"] == 0
+    assert r["similar"] == [] and "No corpus paper is close to this text." in r["notices"]
+    assert r["novelty"]["band"] == "sparse" and r["novelty"]["percentile"] < 10
     assert any("basalt" in g for g in r["novelty"]["gaps"])
 
 
@@ -167,3 +173,144 @@ def test_number_variants():
 def test_sub_phrases():
     assert analyse._sub_phrases("evaluate knowledge distillation") == ["evaluate knowledge", "knowledge distillation"]
     assert analyse._sub_phrases("medical imaging") == []
+
+
+# ============================================================
+# Semantic similarity (local embedding model)
+# ============================================================
+
+needs_model = pytest.mark.skipif(embeddings.get_embedder() is None, reason="embedding model not installed")
+
+
+@needs_model
+def test_similar_papers_carry_both_scores(report):
+    for p in report["similar"]:
+        assert p["semantic"] is not None
+        expected = corpus_model.LEXICAL_WEIGHT * p["lexical"] + corpus_model.SEMANTIC_WEIGHT * max(0.0, p["semantic"])
+        assert p["similarity"] == pytest.approx(expected, abs=2e-4)
+    assert report["method"]["parameters"]["semantic_model"].endswith("all-MiniLM-L6-v2")
+    assert report["method"]["algorithm"].startswith("manuscript-hybrid-v2")
+
+
+@needs_model
+def test_meaning_matches_without_shared_vocabulary(pipeline, engine):
+    """A paraphrase that avoids the corpus's healthcare wording still lands
+    on the healthcare papers, through the embedding."""
+    body = " ".join([
+        "We train diagnostic neural networks jointly across several medical centres without pooling patient records.",
+        "Each centre keeps its scans locally and only shares model updates with a coordinating server.",
+        "Doctors at small clinics benefit from diagnosis models learned with partners elsewhere.",
+    ] * 3)
+    with engine.connect() as conn:
+        model = corpus_model.get_model(conn)
+        r = analyse.analyse(conn, body, model)
+    top = r["similar"][:3]
+    assert top and all(any(w in p["title"].lower() for w in HEALTH_WORDS) for p in top), [p["title"] for p in top]
+    assert all(p["semantic"] >= analyse.SEMANTIC_FLOOR for p in top)
+
+
+def test_without_the_model_matching_is_lexical_only(pipeline, engine):
+    previous = embeddings.get_embedder()
+    embeddings.set_embedder(None)
+    corpus_model.invalidate()
+    try:
+        with engine.connect() as conn:
+            r = analyse.analyse(conn, HEALTHCARE_TEXT, corpus_model.get_model(conn))
+    finally:
+        embeddings.set_embedder(previous)
+        corpus_model.invalidate()
+    assert r["similar"] and all(p["semantic"] is None and p["similarity"] == p["lexical"] for p in r["similar"])
+    assert r["method"]["algorithm"] == "manuscript-tfidf-v1"
+    assert any("matched on shared wording only" in n for n in r["notices"])
+
+
+class _FakeEmbedder:
+    name = "fake-hash"
+
+    def __init__(self):
+        self.calls = 0
+
+    def encode(self, texts):
+        self.calls += len(texts)
+        out = np.zeros((len(texts), 8), dtype=np.float32)
+        for i, t in enumerate(texts):
+            out[i, hash(t) % 8] = 1.0
+        return out
+
+
+def test_embedding_sync_is_incremental(mongo):
+    from ingestion import embed_papers
+
+    col = mongo[embed_papers.COLLECTION]
+    saved = list(col.find({}))
+    col.delete_many({})
+    try:
+        fake = _FakeEmbedder()
+        assert embed_papers.sync([1, 2], ["alpha", "beta"], fake) == {"papers": 2, "embedded": 2, "removed": 0}
+        assert embed_papers.sync([1, 2], ["alpha", "beta"], fake)["embedded"] == 0
+        assert embed_papers.sync([1, 2], ["alpha", "beta changed"], fake)["embedded"] == 1
+        assert embed_papers.sync([1], ["alpha"], fake) == {"papers": 1, "embedded": 0, "removed": 1}
+        assert set(embed_papers.load([1, 2], "fake-hash")) == {1}
+        assert embed_papers.load([1], "another-model") == {}
+        assert fake.calls == 3
+    finally:
+        col.delete_many({})
+        if saved:
+            col.insert_many(saved)
+
+
+def test_manuscript_vector_uses_the_abstract_when_found():
+    fake = _FakeEmbedder()
+    v = embeddings.manuscript_vector(fake, "body " * 500, "Title", "The abstract")
+    assert fake.calls == 1 and v.shape == (8,)
+    fake2 = _FakeEmbedder()
+    w = embeddings.manuscript_vector(fake2, "word " * 500, None, None)
+    assert fake2.calls == 3 and np.linalg.norm(w) == pytest.approx(1.0)
+
+
+# ============================================================
+# Where it fits: communities, researchers, venues
+# ============================================================
+
+def test_best_fit_community_is_the_matching_one(report):
+    comms = report["communities"]
+    assert comms and "clinical" in (comms[0]["label"] or "").lower()
+    shares = [c["share"] for c in comms]
+    assert shares == sorted(shares, reverse=True) and sum(shares) <= 1.0001
+    for c in comms:
+        assert 0 < c["members_in_neighbourhood"] <= c["member_count"]
+
+
+def test_researchers_are_authors_of_the_nearest_papers(report, engine):
+    from tests.conftest import q
+
+    authors = report["authors"]
+    assert 0 < len(authors) <= analyse.TOP_AUTHORS
+    assert [a["share"] for a in authors] == sorted((a["share"] for a in authors), reverse=True)
+    near = {p["paper_id"] for p in report["similar"] if p["similarity"] >= analyse.NEIGHBOUR_MIN_SIM}
+    for a in authors:
+        wrote = {r[0] for r in q(engine, "SELECT Paper_ID FROM AUTHORSHIP WHERE Author_ID = :a", a=a["author_id"])}
+        assert len(wrote & near) == a["similar_papers"] >= 1
+        assert a["paper_count"] == len(wrote)
+        assert a["name"]
+
+
+def test_bridge_flag_matches_influence_table(report, engine):
+    from tests.conftest import q
+
+    for a in report["authors"]:
+        rows = q(engine, "SELECT Communities_Touched FROM AUTHOR_INFLUENCE WHERE Author_ID = :a", a=a["author_id"])
+        assert a["is_bridge"] == bool(rows and rows[0][0] >= 2)
+
+
+def test_venues_come_from_the_nearest_papers(report):
+    venues = report["venues"]
+    assert venues and len(venues) <= analyse.TOP_VENUES
+    near_venues = {p["venue_id"] for p in report["similar"] if p["similarity"] >= analyse.NEIGHBOUR_MIN_SIM}
+    assert {v["venue_id"] for v in venues} <= near_venues
+    assert sum(v["similar_papers"] for v in venues) <= len(report["similar"])
+
+
+def test_nothing_near_means_no_fits(pipeline, engine):
+    with engine.connect() as conn:
+        assert analyse.where_it_fits(conn, []) == {"communities": [], "authors": [], "venues": []}

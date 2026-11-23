@@ -85,3 +85,32 @@ HEALTHCARE_LINES = [
     "[2] Homomorphic Encryption for Byzantine Gradient Sketching. 2021.",
 ]
 HEALTHCARE_TEXT = "\n".join(HEALTHCARE_LINES)
+
+
+def make_image_pdf(text: str, pages: int = 1) -> bytes:
+    """A PDF whose pages are images of `text` (no text layer), like a scan:
+    A4 at 200 dpi, rendered with Pillow's built-in font."""
+    import textwrap
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.load_default(size=34)
+    images = []
+    for _ in range(pages):
+        img = Image.new("L", (1654, 2339), 255)
+        draw = ImageDraw.Draw(img)
+        y = 140
+        for line in textwrap.wrap(text, 64):
+            draw.text((120, y), line, fill=0, font=font)
+            y += 52
+        images.append(img)
+    buf = io.BytesIO()
+    images[0].save(buf, "PDF", resolution=200, save_all=True, append_images=images[1:])
+    return buf.getvalue()
+
+
+SCANNED_TEXT = (
+    "Federated learning across hospitals lets clinical data stay on site. We evaluate knowledge "
+    "distillation for medical imaging and clinical prediction tasks, and compare it with federated "
+    "averaging at small and large hospitals."
+)

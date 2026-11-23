@@ -71,6 +71,7 @@ def mongo(_database):
 
     from app import mongo_store
     from app.manuscripts import store as manuscript_store
+    import ingestion.embed_papers as embed_papers
     import graph.build_graph as build_graph
     import graph.communities as communities
     import graph.convergence as convergence
@@ -92,6 +93,7 @@ def mongo(_database):
     mp.setattr(convergence, "get_mongo_db", lambda: db)
     mp.setattr(validate_provenance, "get_mongo_db", lambda: db)
     mp.setattr(manuscript_store, "get_mongo_db", lambda: db)
+    mp.setattr(embed_papers, "get_mongo_db", lambda: db)
 
     def fake_text_search(q: str, limit: int = 2000) -> dict[int, float]:
         tokens = mongo_store.query_tokens(q)

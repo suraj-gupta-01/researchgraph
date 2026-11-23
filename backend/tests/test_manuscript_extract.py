@@ -133,3 +133,67 @@ def test_clean_rejoins_hyphenation_and_strips_control_characters():
 def test_references_heading_near_the_top_is_not_a_cut():
     text = "References\n" + "body text " * 200
     assert extract.strip_references(text) == (text, False)
+
+
+# ============================================================
+# OCR (image-only PDF pages)
+# ============================================================
+
+from app.manuscripts import ocr  # noqa: E402
+from tests.manuscript_fixtures import SCANNED_TEXT, make_image_pdf  # noqa: E402
+
+needs_ocr = pytest.mark.skipif(not ocr.available(), reason="tesseract / pypdfium2 not installed")
+
+
+@needs_ocr
+def test_scanned_pdf_is_read_with_ocr():
+    ex = extract.extract(data=make_image_pdf(SCANNED_TEXT))
+    assert ex.ocr_pages == 1
+    low = ex.text.lower()
+    for word in ("federated", "hospitals", "knowledge", "distillation", "imaging"):
+        assert word in low, (word, ex.text)
+    assert any("read with OCR" in n for n in ex.notices)
+
+
+@needs_ocr
+def test_ocr_only_fills_pages_without_text(monkeypatch):
+    # page 1 has a text layer, page 2 is an image
+    text_pdf = make_pdf([HEALTHCARE_TEXT])
+    from pypdf import PdfReader, PdfWriter
+
+    writer = PdfWriter()
+    for src in (text_pdf, make_image_pdf(SCANNED_TEXT)):
+        writer.add_page(PdfReader(io.BytesIO(src)).pages[0])
+    buf = io.BytesIO()
+    writer.write(buf)
+    ex = extract.extract(data=buf.getvalue())
+    assert ex.pages == 2 and ex.ocr_pages == 1
+    assert "Federated Learning Across Hospitals" in ex.text and "averaging" in ex.text.lower()
+
+
+@needs_ocr
+def test_ocr_page_cap(monkeypatch):
+    monkeypatch.setattr(ocr, "MAX_PAGES", 1)
+    ex = extract.extract(data=make_image_pdf(SCANNED_TEXT, pages=2))
+    assert ex.ocr_pages == 1
+    assert any("OCR is limited to 1 pages" in n for n in ex.notices)
+
+
+@needs_ocr
+def test_blank_scan_is_422_even_with_ocr():
+    with pytest.raises(ExtractionError) as e:
+        extract.extract(data=make_pdf(["", ""]))
+    assert e.value.status == 422 and "even with OCR" in e.value.message
+
+
+def test_without_ocr_a_scan_is_refused(monkeypatch):
+    monkeypatch.setattr(ocr, "available", lambda: False)
+    with pytest.raises(ExtractionError) as e:
+        extract.extract(data=make_pdf(["", ""]))
+    assert e.value.status == 422 and "OCR is not available" in e.value.message
+
+
+def test_ocr_survives_a_pdf_pdfium_rejects():
+    if not ocr.available():
+        pytest.skip("pypdfium2 not installed")
+    assert ocr.ocr_pages(b"%PDF-1.4 not really", [0]) == {}

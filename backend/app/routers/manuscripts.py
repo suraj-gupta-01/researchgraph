@@ -96,6 +96,8 @@ def _report_out(doc: dict, current: tuple[int, int]) -> dict:
         "analysed_at": _utc(r["analysed_at"]), "source": doc["source"], "abstract": doc.get("abstract"),
         "notices": list(doc.get("extraction_notices") or []) + list(r.get("notices") or []),
         "keywords": r["keywords"], "similar": r["similar"], "topics": r["topics"], "novelty": r["novelty"],
+        # absent from reports analysed before people & venues existed
+        "communities": r.get("communities", []), "authors": r.get("authors", []), "venues": r.get("venues", []),
         "method": r["method"], "corpus": corpus,
         "stale": (corpus["papers"], corpus["max_paper_id"]) != current,
     }
@@ -119,7 +121,8 @@ def create_manuscript(
 ):
     """Extracts, analyses and stores a manuscript; returns its report.
     413 too large, 415 not a PDF/DOCX, 422 unreadable or too little text,
-    409 history full, 429 too many analyses."""
+    409 history full, 429 too many analyses. Image-only PDF pages are read
+    with OCR (up to 15), which can take several seconds per page."""
     length = request.headers.get("content-length")
     if length and length.isdigit() and int(length) > extract.MAX_BYTES + _MULTIPART_OVERHEAD:
         raise HTTPException(413, f"The upload is larger than {extract.MAX_BYTES // (1024 * 1024)} MB")
@@ -138,10 +141,11 @@ def create_manuscript(
         raise HTTPException(exc.status, exc.message) from exc
 
     model = corpus_model.get_model(conn)
-    report = analyse.analyse(conn, ex.text, model)
+    report = analyse.analyse(conn, ex.text, model, title=ex.title, abstract=ex.abstract)
     source = {
         "kind": ex.kind, "filename": _safe_filename(file.filename) if file is not None else None,
         "bytes": len(data) if data is not None else None, "pages": ex.pages, "chars": len(ex.text),
+        "ocr_pages": ex.ocr_pages,
     }
     mid = store.create(user.username, {
         "title": ex.title, "source": source, "text": ex.text, "abstract": ex.abstract,
@@ -176,7 +180,8 @@ def reanalyse_manuscript(manuscript_id: str, user: Viewer, conn: Conn):
     """Re-runs the comparison against the current corpus, from the stored text."""
     doc = _get_owned(user, manuscript_id)
     _throttle(user)
-    report = analyse.analyse(conn, doc["text"], corpus_model.get_model(conn))
+    report = analyse.analyse(conn, doc["text"], corpus_model.get_model(conn),
+                             title=doc.get("title"), abstract=doc.get("abstract"))
     store.replace_report(user.username, manuscript_id, report)
     return _report_out(store.get(user.username, manuscript_id), _current_corpus(conn))
 

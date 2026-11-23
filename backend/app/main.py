@@ -30,6 +30,11 @@ async def lifespan(_: FastAPI):
         manuscript_store.ensure_indexes()
     except Exception:                    # noqa: BLE001
         log.warning("Could not ensure the manuscripts index at startup", exc_info=True)
+    # Load the embedding model now (a few seconds) rather than on the first
+    # manuscript upload. A missing model only disables semantic similarity.
+    from app.manuscripts.embeddings import get_embedder
+
+    get_embedder()
     yield
 
 

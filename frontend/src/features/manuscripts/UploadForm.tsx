@@ -80,7 +80,7 @@ export default function UploadForm({ onDone }: { onDone: (r: ManuscriptReport) =
       <div role="tabpanel" className="mt-4 space-y-4">
         {mode === "file" ? (
           <label className="flex flex-col text-sm">
-            PDF or Word (.docx), up to {MAX_UPLOAD_BYTES / (1024 * 1024)} MB
+            PDF or Word (.docx), up to {MAX_UPLOAD_BYTES / (1024 * 1024)} MB. Scanned pages are read with OCR, which takes longer.
             <input
               type="file"
               accept={ACCEPTED_FILES}

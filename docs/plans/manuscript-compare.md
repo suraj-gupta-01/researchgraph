@@ -194,12 +194,36 @@ rendered as text only, the same rule as the rest of the app.
    `docs/schema.md`, the method on `/methods`, `check:coverage` passing, and the
    full backend and frontend suites green.
 
-## 7. Later (out of v1)
+## 7. After v1
 
-- People & venues: best-fit communities, authors and bridge researchers on the
-  matched topics, and venues where the similar papers appeared.
-- Embedding similarity (e.g. SPECTER) next to TF-IDF, once embeddings are
-  stored for the corpus.
-- OCR for scanned PDFs.
+Done (v2):
+
+- **People & venues** (`analyse.where_it_fits`). Each of the nearest papers
+  (similarity >= 0.05) is weighted by its share of the neighbours' total
+  similarity, and that weight is split evenly among its authors. The result is
+  the best-fit communities (summed member shares, via `COMMUNITY_MEMBER`), the
+  top 10 researchers, with the bridge flag from `AUTHOR_INFLUENCE`
+  (`Communities_Touched >= 2`), and the top 5 venues. The UI labels the
+  researchers as possible reviewers or collaborators and says to check
+  conflicts of interest.
+- **Embedding similarity**. A local `sentence-transformers/all-MiniLM-L6-v2`
+  model is baked into the backend image, and Hugging Face runs offline, so no
+  text leaves the container. Corpus vectors are stored in the Mongo
+  `paper_embedding` collection by `ingestion/embed_papers.py`, which is
+  incremental and keyed by a text + model hash. It runs at start-up and in
+  `seed_dev`. A manuscript is embedded as title + abstract when the abstract is
+  found, otherwise as the mean of its first 8 chunks of about 180 words.
+  Similarity = 0.5 TF-IDF cosine + 0.5 embedding cosine. A paper with no
+  shared wording counts only if its embedding cosine is >= 0.3. Crowdedness is
+  calibrated on the same combined similarity. Without the model (a host venv,
+  or `EMBEDDINGS_ENABLED=false`) everything falls back to TF-IDF, with a notice.
+- **OCR** (`app/manuscripts/ocr.py`). PDF pages with fewer than 20 text
+  characters are rendered with pdfium at 200 dpi (capped at 12 megapixels) and
+  read by Tesseract (English), with a 30 s limit per page and at most 15
+  pages. The report says how many pages were read with OCR.
+
+Still open:
+
 - Optionally promoting a manuscript into the corpus (it would touch every
   analysis, so it needs its own design).
+- OCR languages other than English (add the `tesseract-ocr-<lang>` package and a setting).

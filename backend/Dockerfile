@@ -2,8 +2,22 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
+# Tesseract for OCR of scanned PDFs (app/manuscripts/ocr.py). English only.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng \
+ && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+
+# The sentence-embedding model is baked into the image at build time; at run
+# time the Hugging Face libraries are kept offline, so the backend never
+# fetches anything and manuscripts never leave the container.
+ENV HF_HOME=/opt/hf \
+    EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+RUN python -c "import os; from sentence_transformers import SentenceTransformer; SentenceTransformer(os.environ['EMBEDDING_MODEL'])"
+ENV HF_HUB_OFFLINE=1 \
+    TRANSFORMERS_OFFLINE=1
 
 COPY . .
 
