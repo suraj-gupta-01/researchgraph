@@ -39,10 +39,23 @@ SEMANTIC_FLOOR = 0.3        # embedding cosine that counts as a match on its own
 TOP_COMMUNITIES = 5
 TOP_AUTHORS = 10
 TOP_VENUES = 5
+# "Bridge" badge: a top-decile bridge score among authors who span 2+
+# communities. The >= 2 floor alone is met by nearly every author on a
+# small, densely tied corpus, so on its own it says nothing.
+BRIDGE_PERCENTILE = 90.0
 REDUNDANT_TF_RATIO = 1.5    # see _select_keywords
 BANDS = ((33.0, "sparse"), (66.0, "moderate"), (101.0, "crowded"))
 
 COVERED, RARE, ABSENT = "covered", "rare", "absent"
+
+# Words every manuscript has (section headings, figure references, the
+# boilerplate of describing one's own work). Never keywords, never gaps.
+MANUSCRIPT_WORDS = frozenset("""
+abstract introduction conclusion conclusions discussion results result related work background method methods
+methodology experiments experiment evaluation section sections figure figures fig table tables appendix
+acknowledgements acknowledgments references paper propose proposed present presents approach study et al
+keywords contribution contributions
+""".split())
 
 
 def algorithm(embedder_name: str | None) -> str:
@@ -162,7 +175,11 @@ def keywords(conn, body: str, model: CorpusModel | None) -> tuple[list[dict], li
     terms = counter.get_feature_names_out()
     tfs = np.asarray(counts.sum(axis=0)).ravel()
     min_tf = MIN_TF_LONG_DOC if len(body.split()) >= LONG_DOC_WORDS else 1
-    cands = [(str(t), int(c)) for t, c in zip(terms, tfs) if c >= min_tf]
+    cands = [
+        (str(t), int(c)) for t, c in zip(terms, tfs)
+        # not boilerplate, and not a phrase padded by it ("propose federated learning")
+        if c >= min_tf and str(t).split()[0] not in MANUSCRIPT_WORDS and str(t).split()[-1] not in MANUSCRIPT_WORDS
+    ]
 
     n = model.size if model else 0
     lookup = sorted({v for t, _ in cands for s in [t, *_sub_phrases(t)] for v in number_variants(s)})
@@ -195,9 +212,13 @@ def keywords(conn, body: str, model: CorpusModel | None) -> tuple[list[dict], li
         coverage = ABSENT if d == 0 else RARE if d <= rare_max else COVERED
         out.append({"term": term, "score": round(score / top, 4), "count": tf, "corpus_papers": d,
                     "coverage": coverage, "topic_id": topics[term][0] if term in topics else None})
+    # A gap must recur in the manuscript (a one-off word is noise, and on a
+    # small corpus almost every word is "rare"), and must not just pad out a
+    # phrase the corpus covers.
     gaps = [
         k["term"] for k in out
-        if k["coverage"] in (ABSENT, RARE) and not any(coverage_of(s) > rare_max for s in _sub_phrases(k["term"]))
+        if k["coverage"] in (ABSENT, RARE) and k["count"] >= MIN_TF_LONG_DOC
+        and not any(coverage_of(s) > rare_max for s in _sub_phrases(k["term"]))
     ][:MAX_GAPS]
     return out, gaps
 
@@ -396,10 +417,12 @@ def where_it_fits(conn, similar: list[dict]) -> dict:
         r["author_id"]: r
         for r in conn.execute(
             sql(
+                "WITH ranked AS (SELECT Author_ID, Bridge_Score, Communities_Touched, "
+                "  100 * PERCENT_RANK() OVER (ORDER BY Bridge_Score) AS pct FROM AUTHOR_INFLUENCE) "
                 "SELECT a.Author_ID, a.Full_Name, "
                 "  (SELECT COUNT(*) FROM AUTHORSHIP x WHERE x.Author_ID = a.Author_ID) AS paper_count, "
-                "  ai.Bridge_Score, ai.Communities_Touched "
-                "FROM AUTHOR a LEFT JOIN AUTHOR_INFLUENCE ai ON ai.Author_ID = a.Author_ID "
+                "  r.Bridge_Score, r.Communities_Touched, r.pct "
+                "FROM AUTHOR a LEFT JOIN ranked r ON r.Author_ID = a.Author_ID "
                 "WHERE a.Author_ID = ANY(:a)"
             ),
             {"a": top_authors},
@@ -411,11 +434,13 @@ def where_it_fits(conn, similar: list[dict]) -> dict:
         if r is None:
             continue
         touched = int(r["communities_touched"] or 0)
+        pct = round(float(r["pct"]), 1) if r["pct"] is not None else None
         authors.append({
             "author_id": aid, "name": r["full_name"], "share": round(author_share[aid], 4),
             "similar_papers": author_papers[aid], "paper_count": int(r["paper_count"]),
-            "is_bridge": touched >= 2,
+            "is_bridge": touched >= 2 and pct is not None and pct >= BRIDGE_PERCENTILE,
             "bridge_score": float(r["bridge_score"]) if r["bridge_score"] is not None else None,
+            "bridge_percentile": pct,
             "communities": sorted(set(labels_of.get(aid, []))),
         })
 

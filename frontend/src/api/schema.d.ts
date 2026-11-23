@@ -2044,6 +2044,8 @@ export interface components {
             is_bridge: boolean;
             /** Bridge Score */
             bridge_score: number | null;
+            /** Bridge Percentile */
+            bridge_percentile?: number | null;
             /** Communities */
             communities: string[];
         };

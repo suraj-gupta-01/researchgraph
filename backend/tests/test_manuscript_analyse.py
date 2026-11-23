@@ -298,9 +298,15 @@ def test_researchers_are_authors_of_the_nearest_papers(report, engine):
 def test_bridge_flag_matches_influence_table(report, engine):
     from tests.conftest import q
 
+    ranked = dict(q(engine, "SELECT Author_ID, 100 * PERCENT_RANK() OVER (ORDER BY Bridge_Score) FROM AUTHOR_INFLUENCE"))
+    touched = dict(q(engine, "SELECT Author_ID, Communities_Touched FROM AUTHOR_INFLUENCE"))
     for a in report["authors"]:
-        rows = q(engine, "SELECT Communities_Touched FROM AUTHOR_INFLUENCE WHERE Author_ID = :a", a=a["author_id"])
-        assert a["is_bridge"] == bool(rows and rows[0][0] >= 2)
+        pct = ranked.get(a["author_id"])
+        assert a["bridge_percentile"] == (round(float(pct), 1) if pct is not None else None)
+        expected = touched.get(a["author_id"], 0) >= 2 and pct is not None and float(pct) >= analyse.BRIDGE_PERCENTILE
+        assert a["is_bridge"] == expected
+    # the seed corpus makes every author span 2+ communities; the badge must still be selective
+    assert not all(a["is_bridge"] for a in report["authors"])
 
 
 def test_venues_come_from_the_nearest_papers(report):
@@ -314,3 +320,21 @@ def test_venues_come_from_the_nearest_papers(report):
 def test_nothing_near_means_no_fits(pipeline, engine):
     with engine.connect() as conn:
         assert analyse.where_it_fits(conn, []) == {"communities": [], "authors": [], "venues": []}
+
+
+def test_gaps_recur_and_skip_manuscript_boilerplate(report):
+    counts = {k["term"]: k["count"] for k in report["keywords"]}
+    for g in report["novelty"]["gaps"]:
+        assert counts[g] >= analyse.MIN_TF_LONG_DOC, g
+    terms = [k["term"] for k in report["keywords"]]
+    assert "introduction" not in terms and "results" not in terms and "method" not in terms
+
+
+def test_manuscript_words_never_become_keywords(pipeline, engine):
+    body = " ".join(["Introduction. Results. Methods. Figure table section. Related work and discussion."] * 6
+                    + ["Glacier tephra stratigraphy records eruptions; glacier tephra stratigraphy dates layers."] * 3)
+    with engine.connect() as conn:
+        kws, gaps = analyse.keywords(conn, body, corpus_model.get_model(conn))
+    terms = {k["term"] for k in kws}
+    assert not terms & analyse.MANUSCRIPT_WORDS
+    assert any("tephra" in t for t in terms) and any("tephra" in g for g in gaps)

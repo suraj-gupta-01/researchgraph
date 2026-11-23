@@ -193,7 +193,7 @@ export function ResearcherTable({ authors }: { authors: ResearcherFit[] }) {
             {a.name}
           </EntityLink>
           {a.is_bridge && (
-            <span className="ml-2 bg-accent-soft px-1.5 py-0.5 text-xs font-medium text-accent" title="Works across two or more research communities">
+            <span className="ml-2 bg-accent-soft px-1.5 py-0.5 text-xs font-medium text-accent" title="Among the top 10% of bridge scores: links research communities that otherwise have few ties">
               Bridge
             </span>
           )}

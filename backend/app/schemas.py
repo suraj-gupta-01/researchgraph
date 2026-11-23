@@ -679,8 +679,9 @@ class ResearcherFit(BaseModel):
     share: float
     similar_papers: int          # of the nearest papers they wrote
     paper_count: int             # in the whole corpus
-    is_bridge: bool              # spans 2+ communities (AUTHOR_INFLUENCE)
+    is_bridge: bool              # 2+ communities and a top-10% bridge score
     bridge_score: float | None
+    bridge_percentile: float | None = None  # among all scored authors
     communities: list[str]
 
 
