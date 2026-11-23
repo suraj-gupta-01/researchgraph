@@ -28,6 +28,7 @@ TOP_KEYWORDS = 25
 TOP_SIMILAR = 20
 TOP_TOPICS = 15
 SHARED_TERMS = 5
+MAX_GAPS = 10
 MIN_TF_LONG_DOC = 2         # in a text of >= LONG_DOC_WORDS words a phrase must recur
 LONG_DOC_WORDS = 150
 RARE_SHARE = 0.01           # df at or below 1% of the corpus (min 1) is "rare"
@@ -102,23 +103,64 @@ def _topic_paper_counts(conn, terms: list[str]) -> dict[str, tuple[int, int]]:
     return {r["name"]: (int(r["topic_id"]), int(r["n"])) for r in rows}
 
 
-def keywords(conn, body: str, model: CorpusModel | None) -> list[dict]:
+def number_variants(term: str) -> list[str]:
+    """The term plus its singular / plural forms (last word only), so
+    "hospital" counts as covered by a corpus that says "hospitals". A light
+    rule set, not a stemmer: it never merges different words."""
+    *head, last = term.split()
+    forms = [last, last + "s"]
+    if last.endswith("ies") and len(last) > 4:
+        forms.append(last[:-3] + "y")
+    elif last.endswith("y") and len(last) > 2 and last[-2] not in "aeiou":
+        forms.append(last[:-1] + "ies")
+    if last.endswith(("ses", "xes", "zes", "ches", "shes")):
+        forms.append(last[:-2])
+    if last.endswith("s") and not last.endswith(("ss", "us", "is")) and len(last) > 3:
+        forms.append(last[:-1])
+    out = []
+    for f in forms:
+        v = " ".join([*head, f])
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def _sub_phrases(term: str) -> list[str]:
+    """Contiguous 2+-word phrases inside a 3+-word term."""
+    w = term.split()
+    return [" ".join(w[i:j]) for i in range(len(w)) for j in range(i + 2, len(w) + 1) if (i, j) != (0, len(w))]
+
+
+def keywords(conn, body: str, model: CorpusModel | None) -> tuple[list[dict], list[str]]:
+    """(keywords, gaps). Gaps are the absent or rare keywords that are not
+    just a covered phrase with a word added ("evaluate knowledge
+    distillation" when "knowledge distillation" is covered)."""
     # Counted per sentence, so a phrase never spans a sentence or line break.
     sentences = [s for s in _SENTENCE.split(body) if s.strip()]
     counter = CountVectorizer(**analyzer_kwargs())
     try:
         counts = counter.fit_transform(sentences)
     except ValueError:
-        return []
+        return [], []
     terms = counter.get_feature_names_out()
     tfs = np.asarray(counts.sum(axis=0)).ravel()
     min_tf = MIN_TF_LONG_DOC if len(body.split()) >= LONG_DOC_WORDS else 1
     cands = [(str(t), int(c)) for t, c in zip(terms, tfs) if c >= min_tf]
 
     n = model.size if model else 0
-    text_df = model.document_frequency([t for t, _ in cands]) if model else {t: 0 for t, _ in cands}
-    topics = _topic_paper_counts(conn, [t for t, _ in cands])
-    df = {t: max(text_df[t], topics.get(t, (0, 0))[1]) for t, _ in cands}
+    lookup = sorted({v for t, _ in cands for s in [t, *_sub_phrases(t)] for v in number_variants(s)})
+    text_df = model.document_frequency(lookup) if model else {t: 0 for t in lookup}
+    topics_all = _topic_paper_counts(conn, lookup)
+
+    def coverage_of(term: str) -> int:
+        return max(max(text_df.get(v, 0), topics_all.get(v, (0, 0))[1]) for v in number_variants(term))
+
+    topics = {}
+    for t, _ in cands:
+        hit = next((topics_all[v] for v in number_variants(t) if v in topics_all), None)
+        if hit:
+            topics[t] = hit
+    df = {t: coverage_of(t) for t, _ in cands}
     ranked = []
     for term, tf in cands:
         if df[term] == 0 and tf < MIN_TF_LONG_DOC:
@@ -136,7 +178,11 @@ def keywords(conn, body: str, model: CorpusModel | None) -> list[dict]:
         coverage = ABSENT if d == 0 else RARE if d <= rare_max else COVERED
         out.append({"term": term, "score": round(score / top, 4), "count": tf, "corpus_papers": d,
                     "coverage": coverage, "topic_id": topics[term][0] if term in topics else None})
-    return out
+    gaps = [
+        k["term"] for k in out
+        if k["coverage"] in (ABSENT, RARE) and not any(coverage_of(s) > rare_max for s in _sub_phrases(k["term"]))
+    ][:MAX_GAPS]
+    return out, gaps
 
 
 # ---- similar papers ---------------------------------------------------------
@@ -244,8 +290,7 @@ def topic_placement(conn, kws: list[dict], similar: list[dict]) -> list[dict]:
 
 # ---- novelty ----------------------------------------------------------------
 
-def novelty(sims: np.ndarray | None, model: CorpusModel | None, kws: list[dict]) -> dict:
-    gaps = [k["term"] for k in kws if k["coverage"] in (ABSENT, RARE)][:10]
+def novelty(sims: np.ndarray | None, model: CorpusModel | None, kws: list[dict], gaps: list[str]) -> dict:
     absent = sum(1 for k in kws if k["coverage"] == ABSENT)
     if model is None or sims is None:
         return {"crowdedness": None, "percentile": None, "band": None, "gaps": gaps,
@@ -262,7 +307,7 @@ def novelty(sims: np.ndarray | None, model: CorpusModel | None, kws: list[dict])
 def analyse(conn, body: str, model: CorpusModel | None) -> dict:
     """The full report for one manuscript text."""
     notices: list[str] = []
-    kws = keywords(conn, body, model)
+    kws, gaps = keywords(conn, body, model)
     if model is None:
         notices.append("The corpus has no papers with text yet, so only keywords were extracted.")
         similar, sims = [], None
@@ -275,7 +320,7 @@ def analyse(conn, body: str, model: CorpusModel | None) -> dict:
         "keywords": kws,
         "similar": similar,
         "topics": topics,
-        "novelty": novelty(sims, model, kws),
+        "novelty": novelty(sims, model, kws, gaps),
         "notices": notices,
         "method": {"algorithm": ALGORITHM, "parameters": parameters()},
         "corpus": {"papers": model.size if model else 0, "max_paper_id": model.key[1] if model else 0},

@@ -9,7 +9,8 @@
 //  - `gap` marks an endpoint that does NOT exist yet (see
 //    references/api-coverage.md, "Backend gaps"). Once the backend ships it,
 //    delete `gap` — the checker then requires it to exist in the OpenAPI.
-//  - `phase` is the frontend phase (0-9) that owns the screen.
+//  - `phase` is the frontend phase (0-10) that owns the screen; 10 is the
+//    manuscript comparison (docs/plans/manuscript-compare.md).
 
 export interface Coverage {
   phase: number;
@@ -77,4 +78,11 @@ export const COVERAGE: Record<string, Coverage> = {
   "POST /auth/logout": { phase: 9, surface: "Shell: Sign out" },
   "GET /auth/me": { phase: 9, surface: "Session check + role-aware shell (AuthContext)" },
   "GET /auth/users": { phase: 9, surface: "Accounts page (admin)" },
+
+  // ---- manuscript upload and comparison (docs/plans/manuscript-compare.md)
+  "POST /manuscripts": { phase: 10, surface: "Compare a manuscript: upload / paste form" },
+  "GET /manuscripts": { phase: 10, surface: "Compare a manuscript: your analyses" },
+  "GET /manuscripts/{manuscript_id}": { phase: 10, surface: "Manuscript report page" },
+  "POST /manuscripts/{manuscript_id}/reanalyse": { phase: 10, surface: "Manuscript report: re-run against the current corpus" },
+  "DELETE /manuscripts/{manuscript_id}": { phase: 10, surface: "Manuscript report + history: Delete" },
 };

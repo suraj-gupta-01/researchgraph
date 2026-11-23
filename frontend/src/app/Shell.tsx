@@ -14,6 +14,7 @@ interface NavItemDef {
 
 const HOME: NavItemDef = { label: "Overview", to: "/", end: true };
 const EXPLORE: NavItemDef = { label: "Explore", to: "/explore" };
+const MANUSCRIPTS: NavItemDef = { label: "Compare a manuscript", to: "/manuscripts" };
 const ANALYSIS: NavItemDef[] = [
   { label: "Communities", to: "/communities" },
   { label: "Trends", to: "/trends" },
@@ -60,6 +61,7 @@ function RailContent() {
     <nav aria-label="Primary">
       <NavItem item={HOME} />
       <NavItem item={EXPLORE} />
+      <NavItem item={MANUSCRIPTS} />
       <p className="mt-3 px-2 text-xs font-medium text-faint">Analysis</p>
       {ANALYSIS.map((i) => (
         <NavItem key={i.label} item={i} />

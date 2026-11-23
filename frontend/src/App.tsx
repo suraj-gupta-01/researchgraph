@@ -33,6 +33,8 @@ const CommunityGraphView = lazy(() => import("./features/communities/CommunityGr
 const BridgesBoard = lazy(() => import("./features/bridges/BridgesBoard"));
 const ConnectionsBoard = lazy(() => import("./features/connections/ConnectionsBoard"));
 const MethodsPage = lazy(() => import("./features/methods/MethodsPage"));
+const ManuscriptsPage = lazy(() => import("./features/manuscripts/ManuscriptsPage"));
+const ManuscriptReport = lazy(() => import("./features/manuscripts/ManuscriptReport"));
 const QueryLab = lazy(() => import("./features/queryLab/QueryLab"));
 const Accounts = lazy(() => import("./features/auth/Accounts"));
 // Never shipped in a production bundle.
@@ -91,6 +93,8 @@ function AppRoutes() {
       <Route path="/bridges" element={<BridgesBoard />} />
       <Route path="/connections" element={<ConnectionsBoard />} />
       <Route path="/methods" element={<MethodsPage />} />
+      <Route path="/manuscripts" element={<ManuscriptsPage />} />
+      <Route path="/manuscripts/:id" element={<ManuscriptReport />} />
       <Route path="/query-lab" element={<RequireRole role="analyst"><QueryLab /></RequireRole>} />
       <Route path="/accounts" element={<RequireRole role="admin"><Accounts /></RequireRole>} />
 

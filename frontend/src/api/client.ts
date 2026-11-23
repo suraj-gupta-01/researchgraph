@@ -69,8 +69,8 @@ export async function get<T>(path: string, params: QueryParams = {}, signal?: Ab
   return send<T>(url, { signal }, path);
 }
 
-/** One typed JSON POST, with the CSRF header. Only /auth/login and
- * /auth/logout use it; the data API is read-only. */
+/** One typed JSON POST, with the CSRF header. The corpus data API is
+ * read-only; writes exist only for sign-in and the caller's own manuscripts. */
 export async function post<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   return send<T>(
     new URL(path, API_URL),
@@ -82,4 +82,15 @@ export async function post<T>(path: string, body?: unknown, signal?: AbortSignal
     },
     path,
   );
+}
+
+/** A multipart POST (file upload), with the CSRF header. The browser sets
+ * the multipart Content-Type and boundary itself. */
+export async function postForm<T>(path: string, form: FormData, signal?: AbortSignal): Promise<T> {
+  return send<T>(new URL(path, API_URL), { method: "POST", signal, headers: { ...CSRF_HEADERS }, body: form }, path);
+}
+
+/** A DELETE, with the CSRF header. */
+export async function del(path: string, signal?: AbortSignal): Promise<void> {
+  return send<void>(new URL(path, API_URL), { method: "DELETE", signal, headers: { ...CSRF_HEADERS } }, path);
 }

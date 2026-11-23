@@ -303,6 +303,7 @@ whole, lives in Mongo.**
 | MongoDB collection | Holds | Why not Postgres |
 |---|---|---|
 | `paper_metadata` (one doc per paper per source) | `abstract`, `keywords`, `embedding`, `nlp_status`, `raw_response` | Abstracts are long unstructured text and each source's keyword and raw-response shapes differ. A `$text` index over abstract + keywords is F1's third search channel. It finds "federated learning healthcare" papers whose *title* never says it |
+| `manuscripts` (one doc per uploaded manuscript, private to its `owner`) | extracted `text`, `abstract`, `source` (kind, file name, size, pages), and the comparison `report` (keywords, similar papers, topics, novelty, method, corpus size at analysis) | User drafts are not corpus papers and must never feed an analysis, so they stay out of `PAPER` entirely. Each report is a variable-shape blob read whole by its owner. Index: `(owner, created_at desc)`. The original file is never stored |
 | `graph_snapshot` (`latest`, `communities`, `trends`, `convergence`, `influence`, `provenance`) | One summary per analysis run: parameters, modularity, label evidence, counts, the provenance report | Variable-shape result blobs (PRD 6.4). Read whole by `/meta/runs`, never joined. Postgres stays authoritative for the results themselves |
 
 If Mongo is down, search degrades to the Postgres channels (title and topic)

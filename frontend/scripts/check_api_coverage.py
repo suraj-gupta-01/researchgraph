@@ -74,8 +74,8 @@ def main() -> int:
         if e.get("surface") is None and not e.get("reason"):
             errors.append(f"NO SURFACE {key}: surface is null and no reason is given")
         phase = e.get("phase")
-        if not isinstance(phase, int) or not 0 <= phase <= 9:
-            errors.append(f"BAD PHASE  {key}: phase must be an integer 0-9")
+        if not isinstance(phase, int) or not 0 <= phase <= 10:
+            errors.append(f"BAD PHASE  {key}: phase must be an integer 0-10")
 
     covered = len(api & reg.keys())
     print(f"API operations: {len(api)}  registry entries: {len(reg)}  covered: {covered}")

@@ -142,3 +142,28 @@ def test_select_keywords_keeps_a_much_more_frequent_fragment():
 def test_mean_top_k_pads_with_zeros():
     assert corpus_model.mean_top_k(np.array([0.5, 0.5]), k=5) == pytest.approx(0.2)
     assert corpus_model.mean_top_k(np.array([])) == 0.0
+
+
+def test_singular_and_plural_share_coverage(report):
+    kw = {k["term"]: k for k in report["keywords"]}
+    for term in ("hospital", "model"):
+        if term in kw:
+            assert kw[term]["coverage"] != "absent", term
+    assert "hospital" not in report["novelty"]["gaps"] and "model" not in report["novelty"]["gaps"]
+
+
+def test_a_covered_phrase_with_a_word_added_is_not_a_gap(report):
+    assert not any("knowledge distillation" in g for g in report["novelty"]["gaps"])
+
+
+def test_number_variants():
+    assert analyse.number_variants("hospital") == ["hospital", "hospitals"]
+    assert set(analyse.number_variants("medical images")) == {"medical images", "medical imagess", "medical image"}
+    assert "study" in analyse.number_variants("studies") and "studies" in analyse.number_variants("study")
+    assert "clas" not in analyse.number_variants("class") and "analysi" not in analyse.number_variants("analysis")
+    assert "boxe" in analyse.number_variants("boxes") and "box" in analyse.number_variants("boxes")
+
+
+def test_sub_phrases():
+    assert analyse._sub_phrases("evaluate knowledge distillation") == ["evaluate knowledge", "knowledge distillation"]
+    assert analyse._sub_phrases("medical imaging") == []
