@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Generic, TypeVar
+from typing import Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -599,3 +599,124 @@ class SessionOut(BaseModel):
 class AccountOut(BaseModel):
     username: str
     role: str
+
+
+# ---- manuscripts (upload and compare, docs/plans/manuscript-compare.md) ----
+
+class ManuscriptKeyword(BaseModel):
+    term: str
+    score: float                 # in [0, 1], relative to the top keyword
+    count: int                   # occurrences in the manuscript
+    corpus_papers: int           # corpus papers containing it (text or topic)
+    coverage: Literal["covered", "rare", "absent"]
+    topic_id: int | None         # the TOPIC this term names, if any
+
+
+class SimilarPaper(BaseModel):
+    paper_id: int
+    title: str
+    publication_year: int
+    citation_count: int
+    venue_id: int | None
+    venue_name: str | None
+    similarity: float            # combined: lexical, or 0.5 lexical + 0.5 semantic
+    lexical: float | None = None  # TF-IDF cosine over title + abstract
+    semantic: float | None = None  # embedding cosine; None without the model
+    shared_terms: list[str]
+
+
+class TopicPlacement(BaseModel):
+    topic_id: int
+    name: str
+    strength: float
+    matched_via: Literal["keyword", "neighbours", "both"]
+    keyword_score: float | None
+    neighbour_score: float | None
+    paper_count: int
+    trend_label: str | None      # latest RESEARCH_TREND label
+    trend_score: float | None
+    trend_year: int | None
+
+
+class ManuscriptNovelty(BaseModel):
+    crowdedness: float | None    # mean similarity of the nearest papers
+    percentile: float | None     # vs the corpus's own papers
+    band: Literal["sparse", "moderate", "crowded"] | None
+    gaps: list[str]              # keywords the corpus barely or never covers
+    absent_keyword_share: float
+
+
+class ManuscriptMethod(BaseModel):
+    algorithm: str
+    parameters: dict[str, str | int | float | None]
+
+
+class ManuscriptSource(BaseModel):
+    kind: Literal["pdf", "docx", "text"]
+    filename: str | None
+    bytes: int | None
+    pages: int | None
+    chars: int
+    ocr_pages: int = 0           # PDF pages read with OCR
+
+
+class ManuscriptCorpus(BaseModel):
+    papers: int
+    max_paper_id: int
+
+
+class CommunityFit(BaseModel):
+    community_id: int
+    label: str | None
+    share: float                 # of the nearest papers' similarity, via their authors
+    members_in_neighbourhood: int
+    member_count: int
+
+
+class ResearcherFit(BaseModel):
+    author_id: int
+    name: str
+    share: float
+    similar_papers: int          # of the nearest papers they wrote
+    paper_count: int             # in the whole corpus
+    is_bridge: bool              # 2+ communities and a top-10% bridge score
+    bridge_score: float | None
+    bridge_percentile: float | None = None  # among all scored authors
+    communities: list[str]
+
+
+class VenueFit(BaseModel):
+    venue_id: int
+    name: str
+    venue_type: str | None
+    share: float
+    similar_papers: int
+
+
+class ManuscriptSummary(BaseModel):
+    id: str
+    title: str | None
+    created_at: datetime
+    analysed_at: datetime
+    source_kind: Literal["pdf", "docx", "text"]
+    top_keywords: list[str]
+
+
+class ManuscriptReport(BaseModel):
+    id: str
+    title: str | None
+    created_at: datetime
+    analysed_at: datetime
+    source: ManuscriptSource
+    abstract: str | None
+    notices: list[str]
+    keywords: list[ManuscriptKeyword]
+    similar: list[SimilarPaper]
+    topics: list[TopicPlacement]
+    novelty: ManuscriptNovelty
+    communities: list[CommunityFit] = []
+    authors: list[ResearcherFit] = []
+    venues: list[VenueFit] = []
+    method: ManuscriptMethod
+    corpus: ManuscriptCorpus
+    stale: bool                  # the corpus changed since this analysis

@@ -9,8 +9,10 @@ that would otherwise need to be computed from scratch in M3.
 """
 from __future__ import annotations
 
+import time
+
 import httpx
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from app.config import settings
 from ingestion.common_schema import (
@@ -47,7 +49,18 @@ def _headers() -> dict:
     return {"x-api-key": settings.semantic_scholar_api_key} if settings.semantic_scholar_api_key else {}
 
 
-@retry(stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=2, max=20))
+def _retryable(exc: BaseException) -> bool:
+    """429 (rate limited), 5xx and network errors are worth another try;
+    other 4xx (bad key, bad request) never succeed on retry."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code == 429 or exc.response.status_code >= 500
+    return isinstance(exc, httpx.TransportError)
+
+
+# The unauthenticated tier shares one rate limit across all anonymous
+# callers, so 429s are routine without a key: back off for up to ~2 min.
+@retry(stop=stop_after_attempt(6), wait=wait_exponential(multiplier=2, min=4, max=60),
+       retry=retry_if_exception(_retryable), reraise=True)
 def _get(client: httpx.Client, params: dict) -> dict:
     resp = client.get(BASE_URL, params=params, headers=_headers())
     resp.raise_for_status()
@@ -70,6 +83,8 @@ def fetch_papers_by_topic(topic_query: str, limit: int = 200) -> list[dict]:
             offset += len(page_results)
             if offset >= data.get("total", 0):
                 break
+            if not settings.semantic_scholar_api_key:
+                time.sleep(1.5)            # stay under the shared anonymous limit between pages
 
     return papers[:limit]
 

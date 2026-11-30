@@ -40,18 +40,25 @@ def main() -> None:
     args = parser.parse_args()
 
     all_papers = []
-
-    if args.source in ("both", "openalex"):
-        log.info("Fetching from OpenAlex: topic=%r limit=%d", args.topic, args.limit)
-        oa_papers = openalex_adapter.fetch_and_normalize(args.topic, args.limit)
-        log.info("OpenAlex returned %d papers", len(oa_papers))
-        all_papers.extend(oa_papers)
-
-    if args.source in ("both", "semantic_scholar"):
-        log.info("Fetching from Semantic Scholar: topic=%r limit=%d", args.topic, args.limit)
-        ss_papers = semantic_scholar_adapter.fetch_and_normalize(args.topic, args.limit)
-        log.info("Semantic Scholar returned %d papers", len(ss_papers))
-        all_papers.extend(ss_papers)
+    sources = [
+        ("OpenAlex", "openalex", openalex_adapter),
+        ("Semantic Scholar", "semantic_scholar", semantic_scholar_adapter),
+    ]
+    failed = []
+    for label, key, adapter in sources:
+        if args.source not in ("both", key):
+            continue
+        log.info("Fetching from %s: topic=%r limit=%d", label, args.topic, args.limit)
+        try:
+            papers = adapter.fetch_and_normalize(args.topic, args.limit)
+        except Exception as exc:          # noqa: BLE001 -- one source failing must not lose the other
+            log.error("%s fetch failed (%s); continuing without it. Re-run later with --source %s", label, exc, key)
+            failed.append(label)
+            continue
+        log.info("%s returned %d papers", label, len(papers))
+        all_papers.extend(papers)
+    if not all_papers:
+        raise SystemExit("No papers fetched from any source; nothing loaded.")
 
     log.info("Loading %d total normalized papers into Postgres/MongoDB", len(all_papers))
     stats = load_papers(all_papers)
@@ -95,6 +102,13 @@ def main() -> None:
     report = run_validation()
     if not report["ok"]:
         log.error("Provenance validation FAILED - see the [fail] lines above before trusting this dataset")
+
+    log.info("Embedding corpus papers for manuscript comparison")
+    from ingestion.embed_papers import embed_corpus
+
+    log.info("Corpus embeddings: %s", embed_corpus())
+    if failed:
+        log.warning("Finished WITHOUT %s; re-run with --source to add it", ", ".join(failed))
 
 
 if __name__ == "__main__":

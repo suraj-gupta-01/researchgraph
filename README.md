@@ -70,7 +70,37 @@ Bridge researchers (F4), Interdisciplinary connections (F5), Institution
 network and Top institutions (`/institutions/network`, `/institutions/top`),
 Methods & runs (`/methods`, every analysis's algorithm, parameters, run date
 and the provenance checks), Query lab (`/query-lab`, analyst) and Accounts
-(`/accounts`, admin).
+(`/accounts`, admin). Phase 10 adds Compare a manuscript (`/manuscripts`, see below).
+
+### Compare a manuscript (phase 10)
+
+Any signed-in user can upload a paper or draft (PDF or Word .docx, up to 10 MB) or paste
+text, and get a report that places it against the corpus:
+
+- **Key phrases**: 1-3-word phrases weighted by use in the manuscript times rarity in the corpus
+  (TF-IDF, the same tokenizer as `ingestion/extract_topics.py`), each marked *covered*, *rare*
+  (at most 1% of papers) or *not in corpus*. A phrase is only called "not in corpus" if the
+  manuscript uses it at least twice.
+- **Most similar papers**: cosine similarity over corpus titles and abstracts, with the shared terms.
+- **Topics and trends**: topics the manuscript names plus the topics of its nearest papers, each with
+  its latest `RESEARCH_TREND` label.
+- **Novelty and gaps**: how crowded the area is, as a percentile of how close each corpus paper is to
+  its own nearest neighbours, and the phrases the corpus barely covers.
+- **Where it fits**: the research communities, researchers (possible reviewers, with bridge
+  researchers flagged) and venues behind the closest papers.
+
+Similarity combines shared wording (TF-IDF) with meaning: a local sentence-embedding model
+(`all-MiniLM-L6-v2`, baked into the backend image, run offline, so no text leaves the server). Corpus
+embeddings live in the Mongo `paper_embedding` collection and are kept current at start-up; after loading
+real data, `docker compose exec backend python -m ingestion.embed_papers` does it ahead of the first upload.
+Scanned PDF pages are read with OCR (Tesseract, English, up to 15 pages).
+
+Each user sees only their own analyses (Mongo `manuscripts`; anyone else's id answers 404). Only the
+extracted text is kept, so a report can be re-run when the corpus changes; the file itself is never
+stored, and nothing is added to `PAPER`, so no corpus analysis changes. The references section is
+left out. Limits: 20 analyses per user per hour (429), 100 saved per user (409).
+The backend image is about 1 GB larger because of PyTorch and the model. Code: `backend/app/manuscripts/`, `backend/app/routers/manuscripts.py`,
+`frontend/src/features/manuscripts/`; design: `docs/plans/manuscript-compare.md`.
 
 ### Tests
 
@@ -87,7 +117,10 @@ cd frontend && npm ci && npm run typecheck && npm test && npm run build
 - Session: HMAC-signed, expiring token in an `HttpOnly; SameSite=Strict` cookie. The page script
   never sees it and nothing is stored in `localStorage`. The role is re-read from config on every
   request, so a demoted account loses access at once.
-- CSRF: both POSTs require the `X-Requested-With: ResearchGraph` header and an allowed `Origin`.
+- CSRF: every POST and DELETE (sign-in, sign-out, manuscripts) requires the `X-Requested-With: ResearchGraph`
+  header and an allowed `Origin`.
+- Uploads: type checked by content (`%PDF-`, or a zip with `word/document.xml`), never by file name; size,
+  PDF page count and DOCX uncompressed size are capped before parsing; parser errors become a clean 422.
 - Login rate limit: 5 failures per IP+username or 20 per IP in 5 minutes gives a 429 with `Retry-After`.
 - Every SQL value is a bound parameter; the frontend renders API values as text only (no `innerHTML`).
 - nginx sends a CSP (`script-src 'self'`, `connect-src` = the API origin only, `frame-ancestors 'none'`) plus

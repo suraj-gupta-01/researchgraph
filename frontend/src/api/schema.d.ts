@@ -675,6 +675,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/manuscripts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Manuscripts
+         * @description The caller's analyses, newest first.
+         */
+        get: operations["list_manuscripts_manuscripts_get"];
+        put?: never;
+        /**
+         * Create Manuscript
+         * @description Extracts, analyses and stores a manuscript; returns its report.
+         *     413 too large, 415 not a PDF/DOCX, 422 unreadable or too little text,
+         *     409 history full, 429 too many analyses. Image-only PDF pages are read
+         *     with OCR (up to 15), which can take several seconds per page.
+         */
+        post: operations["create_manuscript_manuscripts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/manuscripts/{manuscript_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Manuscript
+         * @description One stored report. `stale` is true when the corpus changed since it was analysed.
+         */
+        get: operations["get_manuscript_manuscripts__manuscript_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Manuscript
+         * @description Deletes one of the caller's analyses, including its stored text.
+         */
+        delete: operations["delete_manuscript_manuscripts__manuscript_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/manuscripts/{manuscript_id}/reanalyse": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reanalyse Manuscript
+         * @description Re-runs the comparison against the current corpus, from the stored text.
+         */
+        post: operations["reanalyse_manuscript_manuscripts__manuscript_id__reanalyse_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/queries/catalog": {
         parameters: {
             query?: never;
@@ -1017,6 +1088,21 @@ export interface components {
             /** Total Citations */
             total_citations: number;
         };
+        /** Body_create_manuscript_manuscripts_post */
+        Body_create_manuscript_manuscripts_post: {
+            /**
+             * File
+             * @description PDF or Word (.docx), at most 10 MB
+             */
+            file?: string | null;
+            /**
+             * Text
+             * @description Pasted text, instead of a file
+             */
+            text?: string | null;
+            /** Title */
+            title?: string | null;
+        };
         /** BridgeAuthor */
         BridgeAuthor: {
             /** Author Id */
@@ -1164,6 +1250,19 @@ export interface components {
             topics: components["schemas"]["CommunityTopic"][];
             /** Topics Status */
             topics_status: string;
+        };
+        /** CommunityFit */
+        CommunityFit: {
+            /** Community Id */
+            community_id: number;
+            /** Label */
+            label: string | null;
+            /** Share */
+            share: number;
+            /** Members In Neighbourhood */
+            members_in_neighbourhood: number;
+            /** Member Count */
+            member_count: number;
         };
         /** CommunityGraph */
         CommunityGraph: {
@@ -1509,6 +1608,146 @@ export interface components {
             /** Password */
             password: string;
         };
+        /** ManuscriptCorpus */
+        ManuscriptCorpus: {
+            /** Papers */
+            papers: number;
+            /** Max Paper Id */
+            max_paper_id: number;
+        };
+        /** ManuscriptKeyword */
+        ManuscriptKeyword: {
+            /** Term */
+            term: string;
+            /** Score */
+            score: number;
+            /** Count */
+            count: number;
+            /** Corpus Papers */
+            corpus_papers: number;
+            /**
+             * Coverage
+             * @enum {string}
+             */
+            coverage: "covered" | "rare" | "absent";
+            /** Topic Id */
+            topic_id: number | null;
+        };
+        /** ManuscriptMethod */
+        ManuscriptMethod: {
+            /** Algorithm */
+            algorithm: string;
+            /** Parameters */
+            parameters: {
+                [key: string]: string | number | null;
+            };
+        };
+        /** ManuscriptNovelty */
+        ManuscriptNovelty: {
+            /** Crowdedness */
+            crowdedness: number | null;
+            /** Percentile */
+            percentile: number | null;
+            /** Band */
+            band: ("sparse" | "moderate" | "crowded") | null;
+            /** Gaps */
+            gaps: string[];
+            /** Absent Keyword Share */
+            absent_keyword_share: number;
+        };
+        /** ManuscriptReport */
+        ManuscriptReport: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Analysed At
+             * Format: date-time
+             */
+            analysed_at: string;
+            source: components["schemas"]["ManuscriptSource"];
+            /** Abstract */
+            abstract: string | null;
+            /** Notices */
+            notices: string[];
+            /** Keywords */
+            keywords: components["schemas"]["ManuscriptKeyword"][];
+            /** Similar */
+            similar: components["schemas"]["SimilarPaper"][];
+            /** Topics */
+            topics: components["schemas"]["TopicPlacement"][];
+            novelty: components["schemas"]["ManuscriptNovelty"];
+            /**
+             * Communities
+             * @default []
+             */
+            communities: components["schemas"]["CommunityFit"][];
+            /**
+             * Authors
+             * @default []
+             */
+            authors: components["schemas"]["ResearcherFit"][];
+            /**
+             * Venues
+             * @default []
+             */
+            venues: components["schemas"]["VenueFit"][];
+            method: components["schemas"]["ManuscriptMethod"];
+            corpus: components["schemas"]["ManuscriptCorpus"];
+            /** Stale */
+            stale: boolean;
+        };
+        /** ManuscriptSource */
+        ManuscriptSource: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "pdf" | "docx" | "text";
+            /** Filename */
+            filename: string | null;
+            /** Bytes */
+            bytes: number | null;
+            /** Pages */
+            pages: number | null;
+            /** Chars */
+            chars: number;
+            /**
+             * Ocr Pages
+             * @default 0
+             */
+            ocr_pages: number;
+        };
+        /** ManuscriptSummary */
+        ManuscriptSummary: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Analysed At
+             * Format: date-time
+             */
+            analysed_at: string;
+            /**
+             * Source Kind
+             * @enum {string}
+             */
+            source_kind: "pdf" | "docx" | "text";
+            /** Top Keywords */
+            top_keywords: string[];
+        };
         /** MetaRuns */
         MetaRuns: {
             /** Mongo */
@@ -1588,6 +1827,17 @@ export interface components {
         Page_InstitutionTopicCollaboration_: {
             /** Items */
             items: components["schemas"]["InstitutionTopicCollaboration"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /** Page[ManuscriptSummary] */
+        Page_ManuscriptSummary_: {
+            /** Items */
+            items: components["schemas"]["ManuscriptSummary"][];
             /** Total */
             total: number;
             /** Limit */
@@ -1778,6 +2028,27 @@ export interface components {
             /** Definition */
             definition: string;
         };
+        /** ResearcherFit */
+        ResearcherFit: {
+            /** Author Id */
+            author_id: number;
+            /** Name */
+            name: string;
+            /** Share */
+            share: number;
+            /** Similar Papers */
+            similar_papers: number;
+            /** Paper Count */
+            paper_count: number;
+            /** Is Bridge */
+            is_bridge: boolean;
+            /** Bridge Score */
+            bridge_score: number | null;
+            /** Bridge Percentile */
+            bridge_percentile?: number | null;
+            /** Communities */
+            communities: string[];
+        };
         /** SearchMeta */
         SearchMeta: {
             /** Mongo */
@@ -1833,6 +2104,29 @@ export interface components {
             role: string;
             /** Expires At */
             expires_at: string | null;
+        };
+        /** SimilarPaper */
+        SimilarPaper: {
+            /** Paper Id */
+            paper_id: number;
+            /** Title */
+            title: string;
+            /** Publication Year */
+            publication_year: number;
+            /** Citation Count */
+            citation_count: number;
+            /** Venue Id */
+            venue_id: number | null;
+            /** Venue Name */
+            venue_name: string | null;
+            /** Similarity */
+            similarity: number;
+            /** Lexical */
+            lexical?: number | null;
+            /** Semantic */
+            semantic?: number | null;
+            /** Shared Terms */
+            shared_terms: string[];
         };
         /** TopicAuthorRow */
         TopicAuthorRow: {
@@ -1907,6 +2201,32 @@ export interface components {
             growth_rate: number;
             /** Is Converging */
             is_converging: boolean;
+        };
+        /** TopicPlacement */
+        TopicPlacement: {
+            /** Topic Id */
+            topic_id: number;
+            /** Name */
+            name: string;
+            /** Strength */
+            strength: number;
+            /**
+             * Matched Via
+             * @enum {string}
+             */
+            matched_via: "keyword" | "neighbours" | "both";
+            /** Keyword Score */
+            keyword_score: number | null;
+            /** Neighbour Score */
+            neighbour_score: number | null;
+            /** Paper Count */
+            paper_count: number;
+            /** Trend Label */
+            trend_label: string | null;
+            /** Trend Score */
+            trend_score: number | null;
+            /** Trend Year */
+            trend_year: number | null;
         };
         /** TopicSnapshotPoint */
         TopicSnapshotPoint: {
@@ -2011,6 +2331,19 @@ export interface components {
             venue_name: string;
             /** Paper Count */
             paper_count: number;
+        };
+        /** VenueFit */
+        VenueFit: {
+            /** Venue Id */
+            venue_id: number;
+            /** Name */
+            name: string;
+            /** Venue Type */
+            venue_type: string | null;
+            /** Share */
+            share: number;
+            /** Similar Papers */
+            similar_papers: number;
         };
         /** VenueRef */
         VenueRef: {
@@ -3089,6 +3422,164 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MetaRuns"];
+                };
+            };
+        };
+    };
+    list_manuscripts_manuscripts_get: {
+        parameters: {
+            query?: {
+                /** @description Page size */
+                limit?: number;
+                /** @description Rows to skip */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_ManuscriptSummary_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_manuscript_manuscripts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_create_manuscript_manuscripts_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManuscriptReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_manuscript_manuscripts__manuscript_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                manuscript_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManuscriptReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_manuscript_manuscripts__manuscript_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                manuscript_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reanalyse_manuscript_manuscripts__manuscript_id__reanalyse_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                manuscript_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManuscriptReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
